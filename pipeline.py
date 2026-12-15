@@ -658,6 +658,76 @@ def assemble_timeline(items, total, out_wav, sr=44100):
     return out_wav
 
 
+MSA_BLOCK = ["التحدث", "المبدعين", "صانعة", "أحلامك", "التي", "الذي", "هذه", "هذا", "سوف",
+             "ليس", "ليست", "جداً", "جدا", "كذلك", "أيضاً", "أيضا", "من أجل", "يجب أن",
+             "يمكنك", "يمكن أن", "الذين", "اللاتي", "بشكل", "قام بـ", "إن ", "أن "]
+
+EG_PROMPT = (
+    "حوّل الجملة دي لعامية مصرية زي اللي بتتقال في الشارع. "
+    "ممنوع: التحدث، المبدعين، صانعة، أحلامك، التي، الذي، هذه، سوف، ليس، جداً. "
+    "استخدم: بتعمل محتوى، عايزة، اللي، دي، ده، هـ، مش، تقدر، أوي. "
+    "رجّع الجملة بس من غير أي شرح."
+)
+
+
+def groq_key():
+    k = os.environ.get("GROQ_API_KEY", "")
+    if k:
+        return k
+    try:
+        import streamlit as st
+        return st.secrets.get("GROQ_API_KEY", "")
+    except Exception:
+        return ""
+
+
+def _has_msa(text):
+    import re as _re
+    if _re.search(r"[\u064B-\u064D]", text or ""):
+        return True
+    return any(w.strip() in (text or "") for w in MSA_BLOCK if w.strip())
+
+
+def _groq_rewrite(text, key, timeout=20):
+    import urllib.request
+    body = json.dumps({
+        "model": os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"),
+        "temperature": 0.3,
+        "max_tokens": 400,
+        "messages": [
+            {"role": "system", "content": EG_PROMPT},
+            {"role": "user", "content": text},
+        ],
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions", data=body,
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                 "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = json.loads(r.read().decode())
+    return (out["choices"][0]["message"]["content"] or "").strip()
+
+
+def to_egyptian_llm(text, key=None, log=None):
+    """Rewrite a sentence in Egyptian colloquial with a free LLM, then reject MSA leftovers."""
+    key = key or groq_key()
+    if not key or not (text or "").strip():
+        return text, False
+    try:
+        out = _groq_rewrite(text, key)
+        if out and _has_msa(out):
+            out2 = _groq_rewrite(text + "\n(عامية مصرية بس، من غير أي كلمة فصحى)", key)
+            if out2 and not _has_msa(out2):
+                return out2, True
+            return out or text, False
+        return out or text, True
+    except Exception as exc:
+        if log is not None:
+            log.append(repr(exc)[:80])
+        return text, False
+
+
 def clone_tts(text, ref_audio, lang="ar", outdir=None, device="cpu"):
     """Chatterbox Multilingual V3 (MIT) — clones the speaker. Heavy: needs ~2GB+ RAM."""
     import torchaudio as ta
@@ -774,12 +844,21 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         say("ترجمة…")
         src_lang = lang if lang in ("en",) else "en"
         ar_parts = []
+        _llm_errors, _rewritten, _rejected = [], 0, 0
         for seg in segments:
             try:
-                ar_parts.append(egyptian.to_egyptian(
-                    translate(seg["text"], src=src_lang, tgt=target_lang)))
+                ar_seg = egyptian.to_egyptian(
+                    translate(seg["text"], src=src_lang, tgt=target_lang))
             except Exception:
                 raise
+            if groq_key():
+                new, ok = to_egyptian_llm(ar_seg, log=_llm_errors)
+                if new != ar_seg:
+                    ar_seg = new
+                    _rewritten += 1
+                    if not ok:
+                        _rejected += 1
+            ar_parts.append(ar_seg)
         ar = " ".join(ar_parts)
         mark("translate")
         segments = [{"start": sg["start"], "end": sg["end"], "text": ar_parts[i]}
@@ -844,6 +923,8 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         "total": round(_t.time() - _t0, 1),
         "translate_fallbacks": list(LAST_TRANSLATE_FALLBACKS),
         "voice_engine": LAST_VOICE,
+        "llm_rewritten": _rewritten if not arabic_text else 0,
+        "llm_rejected": _rejected if not arabic_text else 0,
         "speakers": counts,
         "srt": srt_path if os.path.exists(srt_path) else None,
         "captions": len(cues),
