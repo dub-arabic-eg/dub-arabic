@@ -57,7 +57,9 @@ if go:
                 st.write(res.get("transcript_en", ""))
         except Exception as exc:
             msg = str(exc)
-            if "403" in msg or "تعذر تنزيل" in msg or "Forbidden" in msg:
+            if "مافيهوش كلام" in msg:
+                st.warning("الفيديو ده مافيهوش كلام مفهوم (مزيكا أو صوت بس). جرّب فيديو فيه حد بيتكلم.")
+            elif "403" in msg or "تعذر تنزيل" in msg or "Forbidden" in msg:
                 st.warning(
                     "يوتيوب/فيسبوك/انستجرام بيمنعوا التنزيل من السيرفر المجاني (HTTP 403).\n\n"
                     "الحل: نزّل الفيديو على تليفونك أو الكمبيوتر الأول، وبعدين ارفعه من خانة "
