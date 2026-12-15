@@ -136,6 +136,9 @@ def translate(text, src="en", tgt="ar"):
 def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None):
     import edge_tts
 
+    if not (text or "").strip():
+        raise RuntimeError("مفيش نص للتحدث")
+
     out = os.path.join(outdir or WORK, "tts.mp3")
 
     async def gen():
@@ -215,6 +218,9 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         en, lang = transcribe(audio, model_size)
         say("ترجمة…")
         ar = translate(en, src=lang if lang in ("en",) else "en", tgt=target_lang)
+
+    if not (ar or "").strip():
+        raise RuntimeError("الفيديو ده مافيهوش كلام مفهوم — لازم فيديو فيه حد بيتكلم")
 
     say("توليد الصوت العربي…")
     if tts_mode == "clone":
