@@ -1,0 +1,191 @@
+"""Dubbing pipeline: any video URL/file -> Arabic dub.
+
+Free stack: yt-dlp, ffmpeg, faster-whisper, MyMemory translate, edge-tts (or Chatterbox for voice cloning).
+"""
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import tempfile
+import urllib.parse
+import urllib.request
+
+WORK = os.environ.get("DUB_WORKDIR", tempfile.gettempdir())
+
+
+def _run(cmd, timeout=None):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def duration(path):
+    r = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+              "-of", "default=nw=1:nk=1", path])
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def fetch_video(src, outdir):
+    """Accept a local path or any URL yt-dlp understands (YouTube, TikTok, IG, X, direct mp4...)."""
+    if os.path.exists(src):
+        return src
+    out_tmpl = os.path.join(outdir, "source.%(ext)s")
+    r = _run([
+        "yt-dlp", "--no-playlist", "--max-filesize", "500M",
+        "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+        "--merge-output-format", "mp4", "-o", out_tmpl, src,
+    ], timeout=600)
+    for f in os.listdir(outdir):
+        if f.startswith("source."):
+            return os.path.join(outdir, f)
+    raise RuntimeError("تعذر تنزيل الفيديو: " + (r.stderr or "")[-400:])
+
+
+def extract_audio(video, outdir, sr=16000):
+    wav = os.path.join(outdir, "src.wav")
+    _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vn", "-ac", "1", "-ar", str(sr), wav])
+    if not os.path.exists(wav):
+        raise RuntimeError("تعذر استخراج الصوت من الفيديو")
+    return wav
+
+
+def transcribe(audio, model_size="base"):
+    from faster_whisper import WhisperModel
+    model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=2)
+    segs, info = model.transcribe(audio, vad_filter=True, beam_size=1)
+    text = " ".join(s.text.strip() for s in segs).strip()
+    return text, info.language
+
+
+def _mymemory(chunk, src="en", tgt="ar"):
+    q = urllib.parse.urlencode({"q": chunk[:480], "langpair": f"{src}|{tgt}"})
+    with urllib.request.urlopen("https://api.mymemory.translated.net/get?" + q, timeout=40) as r:
+        d = json.load(r)
+    return d.get("responseData", {}).get("translatedText", "")
+
+
+def translate(text, src="en", tgt="ar"):
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    chunks, cur = [], ""
+    for p in parts:
+        if len(cur) + len(p) < 420:
+            cur = (cur + " " + p).strip()
+        else:
+            chunks.append(cur)
+            cur = p
+    if cur:
+        chunks.append(cur)
+    out = []
+    for c in chunks:
+        try:
+            out.append(_mymemory(c, src, tgt))
+        except Exception:
+            out.append(c)
+    return " ".join(out)
+
+
+def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None):
+    import edge_tts
+
+    out = os.path.join(outdir or WORK, "tts.mp3")
+
+    async def gen():
+        await edge_tts.Communicate(text, voice).save(out)
+
+    last = None
+    for _ in range(3):
+        try:
+            asyncio.run(gen())
+            if os.path.getsize(out) > 1000:
+                return out
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"تعذر توليد الصوت: {last}")
+
+
+def clone_tts(text, ref_audio, lang="ar", outdir=None, device="cpu"):
+    """Chatterbox Multilingual V3 (MIT) — clones the speaker. Heavy: needs ~2GB+ RAM."""
+    import torchaudio as ta
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+
+    model = ChatterboxMultilingualTTS.from_pretrained(device=device, t3_model="v3")
+    wav = model.generate(text, language_id=lang, audio_prompt_path=ref_audio)
+    out = os.path.join(outdir or WORK, "tts.wav")
+    ta.save(out, wav, model.sr)
+    return out
+
+
+def speaker_reference(audio, outdir, seconds=12):
+    ref = os.path.join(outdir, "ref.wav")
+    _run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-t", str(seconds),
+          "-ac", "1", "-ar", "24000", ref])
+    return ref
+
+
+def fit_and_mux(video, audio, out_path):
+    vdur = duration(video)
+    adur = duration(audio)
+    tempo = (adur / vdur) if vdur and adur else 1.0
+    tempo = max(0.75, min(1.6, tempo))
+    filt = f"atempo={tempo:.4f}," if abs(tempo - 1) > 0.01 else ""
+    fitted = os.path.join(os.path.dirname(out_path), "fit.wav")
+    _run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-filter:a",
+          filt + "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "2", fitted])
+    _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", fitted,
+          "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "veryfast",
+          "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+          "-shortest", "-movflags", "+faststart", out_path])
+    return out_path, tempo
+
+
+def loudness(path):
+    r = _run(["ffmpeg", "-i", path, "-af", "volumedetect", "-f", "null", "-"])
+    stats = {}
+    for line in r.stderr.splitlines():
+        m = re.search(r"(mean|max)_volume:\s*(-?[\d.]+) dB", line)
+        if m:
+            stats[m.group(1)] = float(m.group(2))
+    return stats
+
+
+def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
+        voice="ar-EG-ShakirNeural", tts_mode="edge", progress=None):
+    """Full pipeline. tts_mode: 'edge' (fast, free) or 'clone' (Chatterbox, needs RAM/GPU)."""
+    outdir = outdir or tempfile.mkdtemp(prefix="dub_", dir=WORK)
+    say = progress or (lambda *a, **k: None)
+
+    say("تنزيل الفيديو…")
+    video = fetch_video(src, outdir)
+    say("فك الصوت…")
+    audio = extract_audio(video, outdir)
+
+    if arabic_text:
+        ar, en = arabic_text, ""
+    else:
+        say("تفريغ الكلام…")
+        en, lang = transcribe(audio, model_size)
+        say("ترجمة…")
+        ar = translate(en, src=lang if lang in ("en",) else "en", tgt=target_lang)
+
+    say("توليد الصوت العربي…")
+    if tts_mode == "clone":
+        ref = speaker_reference(audio, outdir)
+        tts = clone_tts(ar, ref, lang=target_lang, outdir=outdir)
+    else:
+        tts = tts_edge(ar, voice=voice, outdir=outdir)
+
+    say("تركيب الصوت على الفيديو…")
+    out = os.path.join(outdir, "dubbed.mp4")
+    out, tempo = fit_and_mux(video, tts, out)
+
+    return {
+        "video": out,
+        "transcript_en": en,
+        "text_ar": ar,
+        "tempo": round(tempo, 3),
+        "duration": round(duration(out), 2),
+        "loudness": loudness(out),
+    }
