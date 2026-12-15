@@ -55,6 +55,16 @@ if go:
                 st.write(res["text_ar"])
             with st.expander("النص الإنجليزي المتفَرَّغ"):
                 st.write(res.get("transcript_en", ""))
-        except Exception:
+        except Exception as exc:
+            msg = str(exc)
+            if "403" in msg or "تعذر تنزيل" in msg or "Forbidden" in msg:
+                st.warning(
+                    "يوتيوب/فيسبوك/انستجرام بيمنعوا التنزيل من السيرفر المجاني (HTTP 403).\n\n"
+                    "الحل: نزّل الفيديو على تليفونك أو الكمبيوتر الأول، وبعدين ارفعه من خانة "
+                    "«أو ارفع فيديو» فوق.\n\n"
+                    "طريقة التنزيل من يوتيوب: افتح الفيديو في تطبيق يوتيوب → زرار Share → "
+                    "Download (لو متاح)، أو من المتصفح استخدم أي موقع تنزيل يوتيوب، "
+                    "وبعدين ارفع الملف هنا."
+                )
             st.error("حصل خطأ:")
             st.code(traceback.format_exc()[-1500:])
