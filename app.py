@@ -17,6 +17,11 @@ with st.form("dub_form"):
     model_size = st.selectbox("حجم موديل التفريغ", ["tiny", "base", "small"], index=1,
                               help="أكبر = أدق وأبطأ. على السيرفر المجاني استخدم base.")
     voice = st.selectbox("الصوت العربي", ["ar-EG-ShakirNeural (راجل مصري)", "ar-EG-SalmaNeural (ست مصرية)"], index=0)
+    captions_choice = st.selectbox(
+        "كابشن عربي",
+        ["عربي فقط (فوق الفيديو ويغطي الأصلي)", "مفيش", "تحت الفيديو"],
+        index=0,
+    )
     arabic_text = st.text_area("نص عربي جاهز (اختياري — لو كتبته مش هيترجم)", height=80)
     go = st.form_submit_button("ابدأ الدبلجة", type="primary")
 
@@ -41,6 +46,9 @@ if go:
                 model_size=model_size,
                 arabic_text=arabic_text.strip() or None,
                 voice=voice.split(" ")[0],
+                captions_mode={"عربي فقط (فوق الفيديو ويغطي الأصلي)": "arabic_only",
+                               "مفيش": "none",
+                               "تحت الفيديو": "below"}[captions_choice],
                 progress=lambda m, *a, **k: bar.progress(0, text=m),
             )
             bar.progress(100, text="خلص")
@@ -51,6 +59,12 @@ if go:
             )
             with open(res["video"], "rb") as f:
                 st.download_button("نزّل الفيديو", f.read(), file_name="dubbed.mp4", mime="video/mp4")
+            if res.get("srt"):
+                with open(res["srt"], "rb") as f:
+                    st.download_button("نزّل الكابشن العربي (.srt)", f.read(),
+                                       file_name="arabic.srt", mime="application/x-subrip")
+            if res.get("captions"):
+                st.caption(f"كابشنات: {res['captions']} · أطول سطر: {res['caption_max_chars']} حرف")
             if res.get("translate_fallbacks"):
                 st.warning(f"أجزاء لم تترجم واتقرت بلغتها الأصلية: {len(res['translate_fallbacks'])} جزء. جرّب تاني.")
             with st.expander("النص العربي المستخدم"):
