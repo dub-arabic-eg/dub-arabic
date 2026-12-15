@@ -61,13 +61,25 @@ if go:
                 progress=lambda m, *a, **k: bar.progress(0, text=m),
             )
             bar.progress(100, text="خلص")
-            st.video(res["video"])
+            # no embedded player: its English "unmute" button gets machine-translated
+            # into nonsense by the browser. A preview frame + a download button instead.
+            try:
+                prev = res["video"].replace(".mp4", "_preview.jpg")
+                pipeline._run(["ffmpeg", "-y", "-v", "error", "-ss", "1", "-i", res["video"],
+                               "-frames:v", "1", "-vf", "scale=480:-2", prev])
+                if os.path.exists(prev):
+                    st.image(prev, use_container_width=True)
+            except Exception:
+                pass
             st.success(
                 f"المدة {res['duration']} ثانية · تسريع الصوت {res['tempo']}× · "
                 f"متوسط الصوت {res['loudness'].get('mean','?')} dB · أقصى صوت {res['loudness'].get('max','?')} dB"
             )
             with open(res["video"], "rb") as f:
-                st.download_button("نزّل الفيديو", f.read(), file_name="dubbed.mp4", mime="video/mp4")
+                _data = f.read()
+            st.download_button(
+                f"نزّل الفيديو المتدبلج ({round(len(_data)/1048576, 1)} ميجا · {res['duration']} ثانية)",
+                _data, file_name="dubbed.mp4", mime="video/mp4", type="primary")
             if res.get("srt"):
                 with open(res["srt"], "rb") as f:
                     st.download_button("نزّل الكابشن العربي (.srt)", f.read(),
