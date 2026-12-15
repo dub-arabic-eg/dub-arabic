@@ -316,6 +316,12 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
 
     sem = asyncio.Semaphore(max(1, concurrency))
 
+    def _gtts(chunk, path):
+        """Fallback voice: Google Translate TTS, free and keyless. MSA accent, not Egyptian."""
+        from gtts import gTTS
+        gTTS(text=chunk, lang="ar", tld="com.eg").save(path)
+        return os.path.exists(path) and os.path.getsize(path) > 1000
+
     async def one(chunk, path):
         if os.path.exists(path) and os.path.getsize(path) > 1000:
             return
@@ -326,7 +332,12 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
                     if os.path.exists(path) and os.path.getsize(path) > 1000:
                         return
                 except Exception:
-                    await asyncio.sleep(0.6)
+                    await asyncio.sleep(2.0)
+            try:
+                if await asyncio.to_thread(_gtts, chunk, path):
+                    return
+            except Exception:
+                pass
             raise RuntimeError("تعذر توليد الصوت لجزء من النص")
 
     async def run_all():
