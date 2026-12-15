@@ -111,6 +111,39 @@ def fetch_video(src, outdir):
     raise RuntimeError("تعذر تنزيل الفيديو: " + err)
 
 
+def _shrink(video, outdir, max_h=720):
+    """Downscale before any heavy work: the free container has ~1 GB of RAM."""
+    w, h = 0, 0
+    r = _run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+              "-show_entries", "stream=width,height", "-of", "csv=p=0", video])
+    try:
+        w, h = [int(x) for x in r.stdout.strip().split(",")[:2]]
+    except Exception:
+        return video
+    if h <= max_h:
+        return video
+    out = os.path.join(outdir, "small.mp4")
+    _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vf", f"scale=-2:{max_h}",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-c:a", "copy", out])
+    return out if os.path.exists(out) else video
+
+
+def _trim_cache(limit_mb=300):
+    try:
+        total = sum(os.path.getsize(os.path.join(CACHE_DIR, f)) for f in os.listdir(CACHE_DIR))
+        if total <= limit_mb * 1024 * 1024:
+            return
+        files = sorted((os.path.join(CACHE_DIR, f) for f in os.listdir(CACHE_DIR)),
+                       key=os.path.getmtime)
+        for f in files:
+            os.remove(f)
+            total -= os.path.getsize(f) if os.path.exists(f) else 0
+            if total <= limit_mb * 1024 * 1024 * 0.6:
+                break
+    except Exception:
+        pass
+
+
 def extract_audio(video, outdir, sr=16000):
     wav = os.path.join(outdir, "src.wav")
     _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-vn", "-ac", "1", "-ar", str(sr), wav])
@@ -389,6 +422,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
 
     say("تنزيل الفيديو…")
     video = fetch_video(src, outdir)
+    video = _shrink(video, outdir)
     mark("download")
     say("فك الصوت…")
     audio = extract_audio(video, outdir)
@@ -444,6 +478,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
     out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode, band=band)
 
     mark("mux")
+    _trim_cache()
     return {
         "video": out,
         "timings": timings,
