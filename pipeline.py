@@ -309,8 +309,8 @@ def fit_and_mux(video, audio, out_path, cues=None, captions_mode="arabic_only", 
         _c.burn(video, fitted, out_path, cues, mode=captions_mode, band=band)
     else:
         _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", fitted,
-              "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "veryfast",
-              "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+              "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+              "-c:a", "aac", "-b:a", "192k",
               "-shortest", "-movflags", "+faststart", out_path])
     return out_path, tempo
 
@@ -341,7 +341,11 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         ar = egyptian.to_egyptian(arabic_text)
     else:
         say("تفريغ الكلام…")
-        en, lang, segments = transcribe(audio, model_size)
+        vdur = duration(video)
+        use_model = model_size
+        if model_size == "auto":
+            use_model = "tiny" if vdur and vdur <= 60 else "base"
+        en, lang, segments = transcribe(audio, use_model)
         say("ترجمة…")
         src_lang = lang if lang in ("en",) else "en"
         ar_parts = []
