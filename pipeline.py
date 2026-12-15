@@ -59,6 +59,130 @@ def _download(url, out_path, headers=None, timeout=900):
     return out_path
 
 
+def _is_video_file(path):
+    """Reject an HTML page saved with a video extension before ffmpeg ever sees it."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(200)
+    except Exception:
+        return False
+    if len(head) < 12:
+        return False
+    if head[4:8] == b"ftyp":            # mp4 / mov / m4v
+        return True
+    if head[:4] == b"\x1aE\xdf\xa3":    # webm / mkv
+        return True
+    if head[0] == 0x47 and head[188:189] == b"\x47":  # mpeg-ts
+        return True
+    return False
+
+
+def _page_media_url(html):
+    """Pull the best playable media URL out of a page's mediaDefinitions block."""
+    import re
+    i = html.find("mediaDefinitions")
+    if i < 0:
+        return None
+    seg = html[i:i + 20000]
+    best_mp4 = None
+    best_hls = None
+    for m in re.finditer(r'"videoUrl":"(.*?)"', seg):
+        pre = seg[max(0, m.start() - 500):m.start()]
+        heights = re.findall(r'"height":(\d+)', pre)
+        formats = re.findall(r'"format":"(\w+)"', pre)
+        url = m.group(1).replace("\\/", "/").replace("\\u0026", "&")
+        if not url.startswith("http"):
+            continue
+        height = int(heights[-1]) if heights else 0
+        fmt = formats[-1] if formats else ""
+        if fmt == "mp4" and height <= 1080:
+            if best_mp4 is None or height > best_mp4[0]:
+                best_mp4 = (height, url)
+        elif fmt == "hls" and height <= 720:
+            if best_hls is None or height > best_hls[0]:
+                best_hls = (height, url)
+    if best_mp4:
+        return best_mp4[1]
+    if best_hls:
+        return best_hls[1]
+    return None
+
+
+def _proxy_bytes(url, ref=None, timeout=90):
+    import urllib.request
+    req = urllib.request.Request(
+        _proxy_url(url, ref=ref),
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _hls_via_proxy(master, outdir, ref=None):
+    """Download an HLS stream through the worker proxy, then mux it locally.
+
+    The signed CDN URL is tied to the IP that loaded the page, so every request has
+    to leave through the same proxy that fetched the page. Segments are fetched as
+    files and handed to ffmpeg through a local playlist: the streams are fragmented
+    MP4, which ffmpeg only reads correctly through the HLS demuxer.
+    """
+    import urllib.parse
+    import concurrent.futures
+
+    txt = _proxy_bytes(master, ref).decode("utf-8", "replace")
+    variants = [l.strip() for l in txt.splitlines() if ".m3u8" in l and not l.startswith("#")]
+    if variants:
+        master = urllib.parse.urljoin(master, variants[0])
+        txt = _proxy_bytes(master, ref).decode("utf-8", "replace")
+
+    segs = [urllib.parse.urljoin(master, l.strip())
+            for l in txt.splitlines() if l.strip() and not l.startswith("#")]
+    if not segs:
+        raise RuntimeError("مفيش مقاطع في الـm3u8")
+
+    work = os.path.join(outdir, "segs")
+    os.makedirs(work, exist_ok=True)
+
+    def grab(item):
+        i, u = item
+        p = os.path.join(work, "%04d.ts" % i)
+        if os.path.exists(p) and os.path.getsize(p) > 10000:
+            return p
+        for _ in range(3):
+            try:
+                data = _proxy_bytes(u, ref, timeout=120)
+            except Exception:
+                continue
+            if len(data) > 10000 and (data[4:8] in (b"ftyp", b"moof") or data[0] == 0x47):
+                with open(p, "wb") as f:
+                    f.write(data)
+                return p
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        got = list(ex.map(grab, list(enumerate(segs))))
+    if any(g is None for g in got):
+        raise RuntimeError("مقطع من الفيديو مش راضي ينزل (%d من %d)"
+                           % (sum(1 for g in got if g is None), len(segs)))
+
+    playlist = os.path.join(work, "local.m3u8")
+    with open(playlist, "w") as f:
+        f.write("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:17\n"
+                "#EXT-X-PLAYLIST-TYPE:VOD\n")
+        for i in range(len(got)):
+            f.write("#EXTINF:10.0,\n%04d.ts\n" % i)
+        f.write("#EXT-X-ENDLIST\n")
+
+    mp4 = os.path.join(outdir, "source.mp4")
+    _run(["ffmpeg", "-y", "-v", "error", "-i", playlist, "-c", "copy",
+          "-bsf:a", "aac_adtstoasc", mp4])
+    for f in os.listdir(work):
+        try:
+            os.remove(os.path.join(work, f))
+        except Exception:
+            pass
+    return mp4
+
+
 def fetch_video(src, outdir):
     """Local path, or a URL tried in this order:
 
@@ -104,11 +228,34 @@ def fetch_video(src, outdir):
     ):
         try:
             _download(attempt_url, direct, attempt_headers)
-            if os.path.getsize(direct) > 20000:
+            if os.path.getsize(direct) > 20000 and _is_video_file(direct):
                 return direct
         except Exception as exc:
             err = f"{label}: {exc}"
-    raise RuntimeError("تعذر تنزيل الفيديو: " + err)
+
+    # The site answered with its web page instead of the file. Read the media URL
+    # out of that page and pull the stream through the same proxy.
+    page = ""
+    try:
+        if os.path.exists(direct):
+            with open(direct, "rb") as f:
+                page = f.read(4_000_000).decode("utf-8", "replace")
+    except Exception:
+        page = ""
+    media = _page_media_url(page) if page else None
+    if media:
+        try:
+            if ".m3u8" in media:
+                out = _hls_via_proxy(media, outdir, ref=src)
+            else:
+                out = os.path.join(outdir, "source.mp4")
+                _download(_proxy_url(media, ref=src, ua=UA), out, {"User-Agent": UA})
+            if _is_video_file(out) and duration(out) > 0:
+                return out
+            err += " | الملف اللي رجع مش فيديو"
+        except Exception as exc:
+            err += f" | media: {exc}"
+    raise RuntimeError("تعذر تنزيل الفيديو (الموقع رجّع صفحة ويب مش ملف فيديو): " + err)
 
 
 def _shrink(video, outdir, max_h=720):
@@ -266,6 +413,7 @@ def translate(text, src="en", tgt="ar"):
     return " ".join(out)
 
 
+LAST_VOICE = ""
 CACHE_DIR = os.environ.get("DUB_CACHE", os.path.join(tempfile.gettempdir(), "dub_cache"))
 
 
@@ -323,6 +471,7 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
         return os.path.exists(path) and os.path.getsize(path) > 1000
 
     errors = []
+    used = {"edge": 0, "gtts": 0}
 
     async def one(chunk, path):
         if os.path.exists(path) and os.path.getsize(path) > 1000:
@@ -332,12 +481,14 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
                 try:
                     await edge_tts.Communicate(chunk, voice).save(path)
                     if os.path.exists(path) and os.path.getsize(path) > 1000:
+                        used["edge"] += 1
                         return
                 except Exception as exc:
                     errors.append("edge:" + repr(exc)[:100])
                     await asyncio.sleep(2.0)
             try:
                 if await asyncio.to_thread(_gtts, chunk, path):
+                    used["gtts"] += 1
                     return
             except Exception as exc:
                 errors.append("gtts:" + repr(exc)[:100])
@@ -347,6 +498,9 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
         await asyncio.gather(*(one(c, p) for c, p in paths))
 
     asyncio.run(run_all())
+
+    global LAST_VOICE
+    LAST_VOICE = "edge-tts %d · gTTS %d" % (used["edge"], used["gtts"])
 
     if len(paths) == 1:
         import shutil
@@ -435,11 +589,17 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         timings[name] = round(_t.time() - _t0, 1)
 
     say("تنزيل الفيديو…")
-    video = fetch_video(src, outdir)
-    video = _shrink(video, outdir)
+    try:
+        video = fetch_video(src, outdir)
+        video = _shrink(video, outdir)
+    except RuntimeError as exc:
+        raise RuntimeError("التنزيل: " + str(exc))
     mark("download")
     say("فك الصوت…")
-    audio = extract_audio(video, outdir)
+    try:
+        audio = extract_audio(video, outdir)
+    except Exception as exc:
+        raise RuntimeError("التفريغ: تعذر استخراج الصوت من الفيديو | " + repr(exc)[:120])
     mark("audio")
 
     segments, en = [], ""
@@ -451,7 +611,10 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         use_model = model_size
         if model_size == "auto":
             use_model = "tiny" if vdur and vdur <= 60 else "base"
-        en, lang, segments = transcribe(audio, use_model)
+        try:
+            en, lang, segments = transcribe(audio, use_model)
+        except Exception as exc:
+            raise RuntimeError("التفريغ: " + str(exc)[:200])
         mark("asr")
         say("ترجمة…")
         src_lang = lang if lang in ("en",) else "en"
@@ -475,7 +638,10 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         ref = speaker_reference(audio, outdir)
         tts = clone_tts(ar, ref, lang=target_lang, outdir=outdir)
     else:
-        tts = tts_edge(ar, voice=voice, outdir=outdir)
+        try:
+            tts = tts_edge(ar, voice=voice, outdir=outdir)
+        except Exception as exc:
+            raise RuntimeError("الصوت: " + str(exc)[:300])
 
     mark("tts")
     say("تركيب الصوت على الفيديو…")
@@ -489,7 +655,10 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
     if cues:
         captions.write_srt(cues, srt_path)
     band = captions.detect_caption_band(video) if captions_mode != "none" else None
-    out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode, band=band)
+    try:
+        out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode, band=band)
+    except Exception as exc:
+        raise RuntimeError("الدمج: " + repr(exc)[:200])
 
     mark("mux")
     _trim_cache()
@@ -498,6 +667,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         "timings": timings,
         "total": round(_t.time() - _t0, 1),
         "translate_fallbacks": list(LAST_TRANSLATE_FALLBACKS),
+        "voice_engine": LAST_VOICE,
         "srt": srt_path if os.path.exists(srt_path) else None,
         "captions": len(cues),
         "caption_max_chars": max((len(c["text"]) for c in cues), default=0),
