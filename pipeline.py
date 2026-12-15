@@ -19,6 +19,10 @@ def _run(cmd, timeout=None):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
+def _run_bytes(cmd, timeout=None):
+    return subprocess.run(cmd, capture_output=True, timeout=timeout)
+
+
 def duration(path):
     r = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
               "-of", "default=nw=1:nk=1", path])
@@ -64,9 +68,13 @@ def extract_audio(video, outdir, sr=16000):
 
 
 def transcribe(audio, model_size="base"):
+    import numpy as np
     from faster_whisper import WhisperModel
     model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=2)
-    segs, info = model.transcribe(audio, vad_filter=True, beam_size=1)
+    # decode with ffmpeg to raw PCM so we never depend on PyAV's API version
+    raw = _run_bytes(["ffmpeg", "-v", "error", "-i", audio, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"]).stdout
+    pcm = np.frombuffer(raw, dtype=np.float32)
+    segs, info = model.transcribe(pcm, vad_filter=True, beam_size=1)
     text = " ".join(s.text.strip() for s in segs).strip()
     return text, info.language
 
