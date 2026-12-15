@@ -173,8 +173,10 @@ def _hls_via_proxy(master, outdir, ref=None):
         f.write("#EXT-X-ENDLIST\n")
 
     mp4 = os.path.join(outdir, "source.mp4")
-    _run(["ffmpeg", "-y", "-v", "error", "-i", playlist, "-c", "copy",
-          "-bsf:a", "aac_adtstoasc", mp4])
+    r = _run(["ffmpeg", "-y", "-v", "error", "-i", playlist, "-c", "copy",
+              "-bsf:a", "aac_adtstoasc", mp4])
+    if not (os.path.exists(mp4) and os.path.getsize(mp4) > 10000):
+        raise RuntimeError("ffmpeg مقدرش يجمع المقاطع: " + (r.stderr or "")[-200:])
     for f in os.listdir(work):
         try:
             os.remove(os.path.join(work, f))
@@ -590,6 +592,16 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
 
     def mark(name):
         timings[name] = round(_t.time() - _t0, 1)
+
+    try:
+        import shutil as _sh
+        now = _t.time()
+        for d in os.listdir(WORK):
+            p = os.path.join(WORK, d)
+            if d.startswith("dub_") and os.path.isdir(p) and now - os.path.getmtime(p) > 1800:
+                _sh.rmtree(p, ignore_errors=True)
+    except Exception:
+        pass
 
     say("تنزيل الفيديو…")
     try:
