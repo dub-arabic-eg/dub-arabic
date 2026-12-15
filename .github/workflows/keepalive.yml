@@ -11,5 +11,5 @@ jobs:
     steps:
       - name: Ping the app so Streamlit Cloud does not hibernate
         run: |
-          code=$(curl -s -o /dev/null -m 90 -w '%{http_code}' https://dub-arabic.streamlit.app/ || true)
-          echo "GET https://dub-arabic.streamlit.app/ -> $code"
+          code=$(curl -s -o /dev/null -m 90 -w '%{http_code}' https://dub-arabic.streamlit.app/~/+/ || true)
+          echo "GET https://dub-arabic.streamlit.app/~/+/ -> $code"
