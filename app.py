@@ -14,7 +14,7 @@ st.caption("الصق لينك فيديو أو ارفع ملف — يرجعلك �
 with st.form("dub_form"):
     url = st.text_input("لينك الفيديو", placeholder="https://www.youtube.com/watch?v=...")
     upload = st.file_uploader("أو ارفع فيديو", type=["mp4", "mov", "mkv", "webm", "m4v"])
-    model_size = st.selectbox("حجم موديل التفريغ", ["tiny", "base", "small"], index=1,
+    model_size = st.selectbox("حجم موديل التفريغ", ["auto", "tiny", "base", "small"], index=0,
                               help="أكبر = أدق وأبطأ. على السيرفر المجاني استخدم base.")
     voice = st.selectbox("الصوت العربي", ["ar-EG-ShakirNeural (راجل مصري)", "ar-EG-SalmaNeural (ست مصرية)"], index=0)
     captions_choice = st.selectbox(
