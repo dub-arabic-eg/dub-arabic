@@ -33,15 +33,25 @@ def fetch_video(src, outdir):
     if os.path.exists(src):
         return src
     out_tmpl = os.path.join(outdir, "source.%(ext)s")
-    r = _run([
-        "yt-dlp", "--no-playlist", "--max-filesize", "500M",
-        "-f", "bv*[height<=720]+ba/b[height<=720]/b",
-        "--merge-output-format", "mp4", "-o", out_tmpl, src,
-    ], timeout=600)
-    for f in os.listdir(outdir):
-        if f.startswith("source."):
-            return os.path.join(outdir, f)
-    raise RuntimeError("تعذر تنزيل الفيديو: " + (r.stderr or "")[-400:])
+    base = ["yt-dlp", "--no-playlist", "--max-filesize", "500M", "--no-warnings",
+            "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+            "--merge-output-format", "mp4", "-o", out_tmpl]
+    attempts = [
+        ["--extractor-args", "youtube:player_client=android_vr,tv,web_safari"],
+        ["--extractor-args", "youtube:player_client=web_embedded,ios"],
+        [],
+    ]
+    err = ""
+    for extra in attempts:
+        for f in os.listdir(outdir):
+            if f.startswith("source."):
+                os.remove(os.path.join(outdir, f))
+        r = _run(base + extra + [src], timeout=600)
+        for f in os.listdir(outdir):
+            if f.startswith("source."):
+                return os.path.join(outdir, f)
+        err = (r.stderr or "")[-300:]
+    raise RuntimeError("تعذر تنزيل الفيديو: " + err)
 
 
 def extract_audio(video, outdir, sr=16000):
