@@ -174,8 +174,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return path
 
 
+def _dur(path):
+    r = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+              "-of", "default=nw=1:nk=1", path])
+    try:
+        return float((r.stdout or "0").strip())
+    except Exception:
+        return 0.0
+
+
 def burn(video, audio, out_path, cues, mode="arabic_only", band=None, font_file=None,
-         strip_height=None, crf=23):
+         strip_height=None, crf=23, total=None):
     """Cover the original captions and burn the Arabic ones.
 
     mode: 'none' | 'arabic_only' (inside the covered band) | 'below' (strip under the video)
@@ -208,8 +217,12 @@ def burn(video, audio, out_path, cues, mode="arabic_only", band=None, font_file=
            "-map", "0:v:0", "-map", "1:a:0"]
     if vf:
         cmd += ["-vf", ",".join(vf)]
+    total = total or _dur(video)
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", out_path]
+            "-af", "apad", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    if total:
+        cmd += ["-t", "%.3f" % total]
+    cmd += [out_path]
     r = _run(cmd, timeout=1800)
     if not os.path.exists(out_path):
         raise RuntimeError("تعذر تركيب الكابشن: " + (r.stderr or "")[-300:])
