@@ -26,7 +26,13 @@ with st.form("dub_form"):
     upload = st.file_uploader("أو ارفع فيديو", type=["mp4", "mov", "mkv", "webm", "m4v"])
     model_size = st.selectbox("حجم موديل التفريغ", ["auto", "tiny", "base", "small"], index=0,
                               help="أكبر = أدق وأبطأ. على السيرفر المجاني استخدم base.")
-    voice = st.selectbox("الصوت العربي", ["ar-EG-ShakirNeural (راجل مصري)", "ar-EG-SalmaNeural (ست مصرية)"], index=0)
+    speakers_choice = st.radio(
+        "الصوت", ["تلقائي حسب المتحدث", "صوت واحد"],
+        index=0, horizontal=True,
+        help="تلقائي: كل مقطع بياخد صوت راجل أو ست حسب طبقة صوته في الفيديو الأصلي.",
+    )
+    voice = st.selectbox("الصوت العربي", ["ar-EG-ShakirNeural (راجل مصري)", "ar-EG-SalmaNeural (ست مصرية)"], index=0,
+                         help="الصوت الافتراضي لما الطبقة مش واضحة، ولصوت واحد.")
     captions_choice = st.selectbox(
         "كابشن عربي",
         ["عربي فقط (فوق الفيديو ويغطي الأصلي)", "مفيش", "تحت الفيديو"],
@@ -56,6 +62,7 @@ if go:
                 model_size=model_size,
                 arabic_text=arabic_text.strip() or None,
                 voice=voice.split(" ")[0],
+                speakers="auto" if speakers_choice == "تلقائي حسب المتحدث" else "single",
                 captions_mode={"عربي فقط (فوق الفيديو ويغطي الأصلي)": "arabic_only",
                                "مفيش": "none",
                                "تحت الفيديو": "below"}[captions_choice],
