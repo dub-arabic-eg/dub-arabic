@@ -187,7 +187,7 @@ def translate(text, src="en", tgt="ar"):
 CACHE_DIR = os.environ.get("DUB_CACHE", os.path.join(tempfile.gettempdir(), "dub_cache"))
 
 
-def _split_for_tts(text, limit=220):
+def _split_for_tts(text, limit=140):
     parts = re.split(r"(?<=[.!?؟])\s+", (text or "").strip())
     chunks, cur = [], ""
     for p in parts:
@@ -204,7 +204,7 @@ def _split_for_tts(text, limit=220):
     return chunks
 
 
-def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=8):
+def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
     """Generate speech in parallel: one edge-tts request per sentence, up to `concurrency` at once.
 
     Sequential generation was the slowest step of the whole pipeline (about 87 s for a
