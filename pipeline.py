@@ -550,19 +550,22 @@ def fit_and_mux(video, audio, out_path, cues=None, captions_mode="arabic_only", 
     vdur = duration(video)
     adur = duration(audio)
     tempo = (adur / vdur) if vdur and adur else 1.0
-    tempo = max(0.75, min(1.6, tempo))
+    # Only stretch when the two are close. A clip with a few seconds of speech in a
+    # long video would otherwise be slowed to a crawl; it is padded with silence instead.
+    tempo = max(0.85, min(1.6, tempo)) if 0.7 <= tempo <= 2.0 else 1.0
     filt = f"atempo={tempo:.4f}," if abs(tempo - 1) > 0.01 else ""
     fitted = os.path.join(os.path.dirname(out_path), "fit.wav")
     _run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-filter:a",
           filt + "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "2", fitted])
     if captions_mode != "none" and cues:
         import captions as _c
-        _c.burn(video, fitted, out_path, cues, mode=captions_mode, band=band)
+        _c.burn(video, fitted, out_path, cues, mode=captions_mode, band=band, total=vdur)
     else:
         _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", fitted,
               "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-              "-c:a", "aac", "-b:a", "192k",
-              "-shortest", "-movflags", "+faststart", out_path])
+              "-af", "apad", "-c:a", "aac", "-b:a", "192k",
+              "-movflags", "+faststart"]
+              + (["-t", "%.3f" % vdur] if vdur else []) + [out_path])
     return out_path, tempo
 
 
