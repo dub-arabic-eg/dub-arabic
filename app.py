@@ -18,6 +18,7 @@ for _m in ("egyptian", "captions", "pipeline"):
 st.set_page_config(page_title="دوبلاج فيديو لعربي", page_icon="🎬", layout="centered")
 
 st.title("دوبلاج فيديو لعربي مصري")
+st.caption("إصدار 4 · بديل صوت gTTS")
 st.caption("الصق لينك فيديو أو ارفع ملف — يرجعلك نفس الفيديو بصوت عربي.")
 
 with st.form("dub_form"):
@@ -110,6 +111,7 @@ if go:
                 )
             elif "الصوت" in msg:
                 st.warning("الصوت وقع من خدمة التوليد. دوس «ابدأ الدبلجة» تاني.")
+                st.code(msg[:400])
             else:
                 st.warning(
                     "حصلت مشكلة وإحنا بنعمل الفيديو. دوس «ابدأ الدبلجة» تاني — "
