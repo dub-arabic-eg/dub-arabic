@@ -3,3 +3,4 @@ faster-whisper
 edge-tts
 yt-dlp
 av>=13.1.0
+argostranslate
