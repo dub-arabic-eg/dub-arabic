@@ -210,7 +210,7 @@ def burn(video, audio, out_path, cues, mode="arabic_only", band=None, font_file=
             # band hides a third of a portrait frame and eats into the speaker's face.
             cy = int((band[0] + band[1]) / 2)
             _fs = max(28, min(56, int(h * 0.05)))
-            half = int(_fs * 0.85)
+            half = int(max(_fs * 1.15, min((band[1] - band[0]) / 2.0, _fs * 1.6)))
             y0 = max(0, cy - half)
             y1 = min(h, cy + half)
             vf.append(f"drawbox=x=0:y={y0}:w={w}:h={y1 - y0}:color=black@1:t=fill")
