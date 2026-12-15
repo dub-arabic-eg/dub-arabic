@@ -40,7 +40,11 @@ def fetch_video(src, outdir):
     if os.path.exists(src):
         return src
     out_tmpl = os.path.join(outdir, "source.%(ext)s")
+    UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/131.0.0.0 Safari/537.36")
     base = ["yt-dlp", "--no-playlist", "--max-filesize", "500M", "--no-warnings",
+            "--user-agent", UA,
+            "--add-header", "Accept-Language:en-US,en;q=0.9",
             "--js-runtimes", "node",
             "-f", "bv*[height<=720]+ba/b[height<=720]/b",
             "--merge-output-format", "mp4", "-o", out_tmpl]
@@ -254,7 +258,8 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
 
     if len(paths) == 1:
         import shutil
-        shutil.copyfile(paths[0][1], cached)
+        if os.path.abspath(paths[0][1]) != os.path.abspath(cached):
+            shutil.copyfile(paths[0][1], cached)
         return cached
 
     listing = os.path.join(work, "tts_parts.txt")
