@@ -1,4 +1,5 @@
 ffmpeg
+nodejs
 pkg-config
 libavformat-dev
 libavcodec-dev
