@@ -380,11 +380,19 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
     """Full pipeline. tts_mode: 'edge' (fast, free) or 'clone' (Chatterbox, needs RAM/GPU)."""
     outdir = outdir or tempfile.mkdtemp(prefix="dub_", dir=WORK)
     say = progress or (lambda *a, **k: None)
+    import time as _t
+    _t0 = _t.time()
+    timings = {}
+
+    def mark(name):
+        timings[name] = round(_t.time() - _t0, 1)
 
     say("تنزيل الفيديو…")
     video = fetch_video(src, outdir)
+    mark("download")
     say("فك الصوت…")
     audio = extract_audio(video, outdir)
+    mark("audio")
 
     segments, en = [], ""
     if arabic_text:
@@ -396,6 +404,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         if model_size == "auto":
             use_model = "tiny" if vdur and vdur <= 60 else "base"
         en, lang, segments = transcribe(audio, use_model)
+        mark("asr")
         say("ترجمة…")
         src_lang = lang if lang in ("en",) else "en"
         ar_parts = []
@@ -406,6 +415,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
             except Exception:
                 raise
         ar = " ".join(ar_parts)
+        mark("translate")
         segments = [{"start": sg["start"], "end": sg["end"], "text": ar_parts[i]}
                     for i, sg in enumerate(segments)]
 
@@ -419,6 +429,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
     else:
         tts = tts_edge(ar, voice=voice, outdir=outdir)
 
+    mark("tts")
     say("تركيب الصوت على الفيديو…")
     out = os.path.join(outdir, "dubbed.mp4")
     if arabic_text and not segments:
@@ -432,8 +443,11 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
     band = captions.detect_caption_band(video) if captions_mode != "none" else None
     out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode, band=band)
 
+    mark("mux")
     return {
         "video": out,
+        "timings": timings,
+        "total": round(_t.time() - _t0, 1),
         "translate_fallbacks": list(LAST_TRANSLATE_FALLBACKS),
         "srt": srt_path if os.path.exists(srt_path) else None,
         "captions": len(cues),
