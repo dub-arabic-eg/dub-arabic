@@ -34,6 +34,7 @@ def fetch_video(src, outdir):
         return src
     out_tmpl = os.path.join(outdir, "source.%(ext)s")
     base = ["yt-dlp", "--no-playlist", "--max-filesize", "500M", "--no-warnings",
+            "--js-runtimes", "node",
             "-f", "bv*[height<=720]+ba/b[height<=720]/b",
             "--merge-output-format", "mp4", "-o", out_tmpl]
     attempts = [
