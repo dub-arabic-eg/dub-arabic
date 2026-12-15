@@ -184,26 +184,88 @@ def translate(text, src="en", tgt="ar"):
     return " ".join(out)
 
 
-def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None):
+CACHE_DIR = os.environ.get("DUB_CACHE", os.path.join(tempfile.gettempdir(), "dub_cache"))
+
+
+def _split_for_tts(text, limit=220):
+    parts = re.split(r"(?<=[.!?؟])\s+", (text or "").strip())
+    chunks, cur = [], ""
+    for p in parts:
+        if not p.strip():
+            continue
+        if len(cur) + len(p) + 1 <= limit:
+            cur = (cur + " " + p).strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = p
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=8):
+    """Generate speech in parallel: one edge-tts request per sentence, up to `concurrency` at once.
+
+    Sequential generation was the slowest step of the whole pipeline (about 87 s for a
+    40 s clip). Each request only takes about a second, so running them together is the
+    difference between 87 s and a couple of seconds.
+    """
+    import hashlib
     import edge_tts
 
     if not (text or "").strip():
         raise RuntimeError("مفيش نص للتحدث")
 
-    out = os.path.join(outdir or WORK, "tts.mp3")
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    chunks = _split_for_tts(text) or [text]
+    work = os.path.join(outdir or WORK)
+    os.makedirs(work, exist_ok=True)
 
-    async def gen():
-        await edge_tts.Communicate(text, voice).save(out)
+    key = hashlib.sha1((voice + "|" + text).encode("utf-8")).hexdigest()[:16]
+    cached = os.path.join(CACHE_DIR, key + ".mp3")
+    if os.path.exists(cached) and os.path.getsize(cached) > 1000:
+        return cached
 
-    last = None
-    for _ in range(3):
-        try:
-            asyncio.run(gen())
-            if os.path.getsize(out) > 1000:
-                return out
-        except Exception as e:
-            last = e
-    raise RuntimeError(f"تعذر توليد الصوت: {last}")
+    paths = []
+    for i, c in enumerate(chunks):
+        h = hashlib.sha1((voice + "|" + c).encode("utf-8")).hexdigest()[:16]
+        paths.append((c, os.path.join(CACHE_DIR, h + ".mp3")))
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def one(chunk, path):
+        if os.path.exists(path) and os.path.getsize(path) > 1000:
+            return
+        async with sem:
+            for _ in range(3):
+                try:
+                    await edge_tts.Communicate(chunk, voice).save(path)
+                    if os.path.exists(path) and os.path.getsize(path) > 1000:
+                        return
+                except Exception:
+                    await asyncio.sleep(0.6)
+            raise RuntimeError("تعذر توليد الصوت لجزء من النص")
+
+    async def run_all():
+        await asyncio.gather(*(one(c, p) for c, p in paths))
+
+    asyncio.run(run_all())
+
+    if len(paths) == 1:
+        import shutil
+        shutil.copyfile(paths[0][1], cached)
+        return cached
+
+    listing = os.path.join(work, "tts_parts.txt")
+    with open(listing, "w", encoding="utf-8") as f:
+        for _, pth in paths:
+            f.write("file '%s'\n" % pth.replace("'", "'\\''"))
+    r = _run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing,
+              "-c", "copy", cached])
+    if not os.path.exists(cached) or os.path.getsize(cached) < 1000:
+        raise RuntimeError("تعذر دمج مقاطع الصوت: " + (r.stderr or "")[-200:])
+    return cached
 
 
 def clone_tts(text, ref_audio, lang="ar", outdir=None, device="cpu"):
