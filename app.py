@@ -4,7 +4,16 @@ import traceback
 
 import streamlit as st
 
+import importlib
 import pipeline
+
+# Streamlit Cloud keeps imported modules in memory between reruns; reload ours so a
+# pushed change to the pipeline takes effect without rebooting the whole app.
+for _m in ("egyptian", "captions", "pipeline"):
+    try:
+        importlib.reload(__import__(_m))
+    except Exception:
+        pass
 
 st.set_page_config(page_title="دوبلاج فيديو لعربي", page_icon="🎬", layout="centered")
 
