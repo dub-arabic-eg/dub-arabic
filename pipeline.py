@@ -104,29 +104,36 @@ def _mymemory(chunk, src="en", tgt="ar"):
 LAST_TRANSLATE_FALLBACKS = []
 
 
-def translate(text, src="en", tgt="ar"):
-    """Translate chunk by chunk, and never accept a chunk that is not in the target script.
-
-    MyMemory is a translation-memory service: without mt=1 it sometimes returns a
-    match in a totally different language (seen: Portuguese for an English->Arabic
-    request), which then gets read out by the Arabic voice as gibberish. Chunks that
-    no provider can translate are retried, then kept as-is and reported so the app can
-    warn instead of silently speaking English in an Arabic voice.
-    """
+def _chunk(text, limit=1400):
     parts = re.split(r"(?<=[.!?])\s+", text)
-    chunks, cur = [], ""
+    out, cur = [], ""
     for p in parts:
-        if len(cur) + len(p) < 420:
+        if len(cur) + len(p) < limit:
             cur = (cur + " " + p).strip()
         else:
-            chunks.append(cur)
+            if cur:
+                out.append(cur)
             cur = p
     if cur:
-        chunks.append(cur)
+        out.append(cur)
+    return out
+
+
+def translate(text, src="en", tgt="ar"):
+    """Translate with as few requests as possible, and never accept output in the wrong script.
+
+    Fewer, bigger requests matter: the free Google endpoint and MyMemory both rate-limit by
+    IP, and a Streamlit Cloud IP gets throttled when we fire one request per sentence.
+    Any chunk no provider can translate is retried with backoff, then kept as-is and
+    reported (LAST_TRANSLATE_FALLBACKS) so the app can warn instead of silently speaking
+    English in an Arabic voice.
+    """
+    import time as _time
+
     out, fallbacks = [], []
-    for c in chunks:
+    for c in _chunk(text):
         got = ""
-        for attempt in range(3):
+        for attempt in range(4):
             for fn in (_gtx, _mymemory):
                 try:
                     cand = fn(c, src, tgt)
@@ -137,9 +144,11 @@ def translate(text, src="en", tgt="ar"):
                     break
             if got:
                 break
+            _time.sleep(0.8 * (attempt + 1))
         if not got:
             fallbacks.append(c[:60])
         out.append(got or c)
+        _time.sleep(0.4)
     LAST_TRANSLATE_FALLBACKS[:] = fallbacks
     return " ".join(out)
 
