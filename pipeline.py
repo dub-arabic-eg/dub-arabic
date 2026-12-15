@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 
 import captions
+import egyptian
 
 WORK = os.environ.get("DUB_WORKDIR", tempfile.gettempdir())
 
@@ -225,7 +226,8 @@ def speaker_reference(audio, outdir, seconds=12):
 
 
 def _spread_cues(text, total_seconds, max_chars=80):
-    import captions as _c
+    import captions
+import egyptian as _c
     pieces = _c._wrap(text, max_chars) or [text]
     step = total_seconds / max(1, len(pieces))
     return [{"start": i * step, "end": min(total_seconds, (i + 1) * step), "text": p}
@@ -242,7 +244,8 @@ def fit_and_mux(video, audio, out_path, cues=None, captions_mode="arabic_only", 
     _run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-filter:a",
           filt + "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "2", fitted])
     if captions_mode != "none" and cues:
-        import captions as _c
+        import captions
+import egyptian as _c
         _c.burn(video, fitted, out_path, cues, mode=captions_mode, band=band)
     else:
         _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", fitted,
@@ -275,7 +278,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
 
     segments, en = [], ""
     if arabic_text:
-        ar = arabic_text
+        ar = egyptian.to_egyptian(arabic_text)
     else:
         say("تفريغ الكلام…")
         en, lang, segments = transcribe(audio, model_size)
@@ -284,7 +287,8 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         ar_parts = []
         for seg in segments:
             try:
-                ar_parts.append(translate(seg["text"], src=src_lang, tgt=target_lang))
+                ar_parts.append(egyptian.to_egyptian(
+                    translate(seg["text"], src=src_lang, tgt=target_lang)))
             except Exception:
                 raise
         ar = " ".join(ar_parts)
