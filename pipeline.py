@@ -101,12 +101,17 @@ def _mymemory(chunk, src="en", tgt="ar"):
     return d.get("responseData", {}).get("translatedText", "")
 
 
+LAST_TRANSLATE_FALLBACKS = []
+
+
 def translate(text, src="en", tgt="ar"):
     """Translate chunk by chunk, and never accept a chunk that is not in the target script.
 
     MyMemory is a translation-memory service: without mt=1 it sometimes returns a
     match in a totally different language (seen: Portuguese for an English->Arabic
-    request), which then gets read out by the Arabic voice as gibberish.
+    request), which then gets read out by the Arabic voice as gibberish. Chunks that
+    no provider can translate are retried, then kept as-is and reported so the app can
+    warn instead of silently speaking English in an Arabic voice.
     """
     parts = re.split(r"(?<=[.!?])\s+", text)
     chunks, cur = [], ""
@@ -118,18 +123,24 @@ def translate(text, src="en", tgt="ar"):
             cur = p
     if cur:
         chunks.append(cur)
-    out = []
+    out, fallbacks = [], []
     for c in chunks:
         got = ""
-        for fn in (_gtx, _mymemory):
-            try:
-                cand = fn(c, src, tgt)
-            except Exception:
-                continue
-            if cand and _has_arabic(cand):
-                got = cand
+        for attempt in range(3):
+            for fn in (_gtx, _mymemory):
+                try:
+                    cand = fn(c, src, tgt)
+                except Exception:
+                    continue
+                if cand and _has_arabic(cand):
+                    got = cand
+                    break
+            if got:
                 break
+        if not got:
+            fallbacks.append(c[:60])
         out.append(got or c)
+    LAST_TRANSLATE_FALLBACKS[:] = fallbacks
     return " ".join(out)
 
 
@@ -235,6 +246,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
 
     return {
         "video": out,
+        "translate_fallbacks": list(LAST_TRANSLATE_FALLBACKS),
         "transcript_en": en,
         "text_ar": ar,
         "tempo": round(tempo, 3),
