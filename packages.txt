@@ -1,1 +1,9 @@
 ffmpeg
+pkg-config
+libavformat-dev
+libavcodec-dev
+libavutil-dev
+libswresample-dev
+libswscale-dev
+libavfilter-dev
+libavdevice-dev
