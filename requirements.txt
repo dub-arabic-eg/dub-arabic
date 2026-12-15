@@ -1,6 +1,7 @@
 streamlit
 faster-whisper
 edge-tts
+gTTS
 yt-dlp
 av>=13.1.0
 argostranslate
