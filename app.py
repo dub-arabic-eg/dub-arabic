@@ -72,6 +72,9 @@ if go:
                 with open(res["srt"], "rb") as f:
                     st.download_button("نزّل الكابشن العربي (.srt)", f.read(),
                                        file_name="arabic.srt", mime="application/x-subrip")
+            if res.get("timings"):
+                t = res["timings"]
+                st.caption(" · ".join(f"{k}: {v}ث" for k, v in t.items()) + f" · الإجمالي: {res.get('total')}ث")
             if res.get("captions"):
                 st.caption(f"كابشنات: {res['captions']} · أطول سطر: {res['caption_max_chars']} حرف")
             if res.get("translate_fallbacks"):
