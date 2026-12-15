@@ -51,6 +51,8 @@ if go:
             )
             with open(res["video"], "rb") as f:
                 st.download_button("نزّل الفيديو", f.read(), file_name="dubbed.mp4", mime="video/mp4")
+            if res.get("translate_fallbacks"):
+                st.warning(f"أجزاء لم تترجم واتقرت بلغتها الأصلية: {len(res['translate_fallbacks'])} جزء. جرّب تاني.")
             with st.expander("النص العربي المستخدم"):
                 st.write(res["text_ar"])
             with st.expander("النص الإنجليزي المتفَرَّغ"):
