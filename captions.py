@@ -144,7 +144,7 @@ def write_srt(cues, path):
 def write_ass(cues, path, w, h, band=None, strip_height=0, font_size=None):
     """ASS subtitles. When a caption band exists the text is centred inside it."""
     if font_size is None:
-        font_size = max(30, int(w * 0.085))
+        font_size = max(28, min(56, int(h * 0.05)))
     if band and strip_height == 0:
         cy = (band[0] + band[1]) / 2
         margin_v = max(0, int(h - cy - font_size * 0.75))
@@ -161,7 +161,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Ar,{FONT_NAME},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,2,40,40,{margin_v},1
+Style: Ar,{FONT_NAME},{font_size},&H00FFFFFF,&H00FFFFFF,&H66000000,&H66000000,-1,0,0,0,100,100,0,0,3,10,0,2,40,40,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -205,10 +205,15 @@ def burn(video, audio, out_path, cues, mode="arabic_only", band=None, font_file=
     if mode in ("arabic_only", "below") and cues:
         ass_path = os.path.splitext(out_path)[0] + ".ass"
         write_ass(cues, ass_path, w, h, band=band, strip_height=strip_height)
-        if band and mode == "arabic_only":
-            vf.append(f"drawbox=x=0:y={band[0]}:w={w}:h={band[1]-band[0]}:color=black@1:t=fill")
-        elif band:
-            vf.append(f"drawbox=x=0:y={band[0]}:w={w}:h={band[1]-band[0]}:color=black@1:t=fill")
+        if band:
+            # Cover the original caption only as tall as the Arabic line needs: a full
+            # band hides a third of a portrait frame and eats into the speaker's face.
+            cy = int((band[0] + band[1]) / 2)
+            _fs = max(28, min(56, int(h * 0.05)))
+            half = int(_fs * 0.85)
+            y0 = max(0, cy - half)
+            y1 = min(h, cy + half)
+            vf.append(f"drawbox=x=0:y={y0}:w={w}:h={y1 - y0}:color=black@1:t=fill")
         esc = ass_path.replace(":", "\\:").replace("'", "\\'")
         fdir = os.path.dirname(font_file).replace(":", "\\:").replace("'", "\\'")
         vf.append(f"subtitles='{esc}':fontsdir='{fdir}'")
