@@ -1,0 +1,4 @@
+streamlit==1.40.1
+faster-whisper==1.0.3
+edge-tts==6.1.12
+yt-dlp
