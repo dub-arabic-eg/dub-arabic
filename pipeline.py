@@ -35,17 +35,47 @@ def duration(path):
         return 0.0
 
 
+PROXY = os.environ.get("DUB_PROXY", "https://dl-proxy.garoudyrayan.workers.dev/")
+
+
+def _proxy_url(url, ref=None, ua=None):
+    import urllib.parse as _up
+    q = "?url=" + _up.quote(url, safe="")
+    if ref:
+        q += "&ref=" + _up.quote(ref, safe="")
+    if ua:
+        q += "&ua=" + _up.quote(ua, safe="")
+    return PROXY.rstrip("/") + "/" + q
+
+
+def _download(url, out_path, headers=None, timeout=900):
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(out_path, "wb") as f:
+        while True:
+            chunk = r.read(1 << 16)
+            if not chunk:
+                break
+            f.write(chunk)
+    return out_path
+
+
 def fetch_video(src, outdir):
-    """Accept a local path or any URL yt-dlp understands (YouTube, TikTok, IG, X, direct mp4...)."""
+    """Local path, or a URL tried in this order:
+
+    1. yt-dlp with several player clients and real browser headers
+    2. a plain download with browser headers
+    3. the same download through the Cloudflare Worker proxy (different egress IP)
+    4. a plain download with no headers
+    """
     if os.path.exists(src):
         return src
-    out_tmpl = os.path.join(outdir, "source.%(ext)s")
+
     UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
           "Chrome/131.0.0.0 Safari/537.36")
+    out_tmpl = os.path.join(outdir, "source.%(ext)s")
     base = ["yt-dlp", "--no-playlist", "--max-filesize", "500M", "--no-warnings",
             "--user-agent", UA,
             "--add-header", "Accept-Language:en-US,en;q=0.9",
-            "--js-runtimes", "node",
             "-f", "bv*[height<=720]+ba/b[height<=720]/b",
             "--merge-output-format", "mp4", "-o", out_tmpl]
     attempts = [
@@ -63,6 +93,21 @@ def fetch_video(src, outdir):
             if f.startswith("source."):
                 return os.path.join(outdir, f)
         err = (r.stderr or "")[-300:]
+
+    direct = os.path.join(outdir, "source.mp4")
+    hdrs = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+    for attempt_url, attempt_headers, label in (
+        (src, hdrs, "مباشر"),
+        (_proxy_url(src, ua=UA), {"User-Agent": UA}, "بروكسي"),
+        (src, {"User-Agent": "Mozilla/5.0"}, "مباشر بدون هيدرز"),
+    ):
+        try:
+            _download(attempt_url, direct, attempt_headers)
+            if os.path.getsize(direct) > 20000:
+                return direct
+        except Exception as exc:
+            err = f"{label}: {exc}"
     raise RuntimeError("تعذر تنزيل الفيديو: " + err)
 
 
