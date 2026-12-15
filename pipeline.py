@@ -104,6 +104,31 @@ def _mymemory(chunk, src="en", tgt="ar"):
 LAST_TRANSLATE_FALLBACKS = []
 
 
+_ARGOS_READY = False
+
+
+def _argos_ready(src="en", tgt="ar"):
+    """Install the Argos language package once, locally. No API, no key, no rate limit."""
+    global _ARGOS_READY
+    import argostranslate.package as pkg
+    import argostranslate.translate as tr
+
+    installed = [p for p in pkg.get_installed_packages() if p.from_code == src and p.to_code == tgt]
+    if not installed:
+        pkg.update_package_index()
+        avail = [p for p in pkg.get_available_packages() if p.from_code == src and p.to_code == tgt]
+        if not avail:
+            raise RuntimeError(f"Argos: مفيش حزمة {src}->{tgt}")
+        pkg.install_from_path(avail[0].download())
+    _ARGOS_READY = True
+    return tr
+
+
+def _argos(chunk, src="en", tgt="ar"):
+    tr = _argos_ready(src, tgt)
+    return tr.translate(chunk, src, tgt)
+
+
 def _chunk(text, limit=1400):
     parts = re.split(r"(?<=[.!?])\s+", text)
     out, cur = [], ""
@@ -134,7 +159,7 @@ def translate(text, src="en", tgt="ar"):
     for c in _chunk(text):
         got = ""
         for attempt in range(4):
-            for fn in (_gtx, _mymemory):
+            for fn in (_argos, _gtx, _mymemory):
                 try:
                     cand = fn(c, src, tgt)
                 except Exception:
@@ -147,8 +172,9 @@ def translate(text, src="en", tgt="ar"):
             _time.sleep(0.8 * (attempt + 1))
         if not got:
             fallbacks.append(c[:60])
-        out.append(got or c)
-        _time.sleep(0.4)
+            raise RuntimeError("الترجمة فشلت — حاول تاني. مفيش ناتج هيتعمل بنص مش مترجم.")
+        out.append(got)
+        _time.sleep(0.2)
     LAST_TRANSLATE_FALLBACKS[:] = fallbacks
     return " ".join(out)
 
