@@ -322,6 +322,8 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
         gTTS(text=chunk, lang="ar", tld="com.eg").save(path)
         return os.path.exists(path) and os.path.getsize(path) > 1000
 
+    errors = []
+
     async def one(chunk, path):
         if os.path.exists(path) and os.path.getsize(path) > 1000:
             return
@@ -331,14 +333,15 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
                     await edge_tts.Communicate(chunk, voice).save(path)
                     if os.path.exists(path) and os.path.getsize(path) > 1000:
                         return
-                except Exception:
+                except Exception as exc:
+                    errors.append("edge:" + repr(exc)[:100])
                     await asyncio.sleep(2.0)
             try:
                 if await asyncio.to_thread(_gtts, chunk, path):
                     return
-            except Exception:
-                pass
-            raise RuntimeError("تعذر توليد الصوت لجزء من النص")
+            except Exception as exc:
+                errors.append("gtts:" + repr(exc)[:100])
+            raise RuntimeError("تعذر توليد الصوت لجزء من النص | " + " | ".join(errors[-3:]))
 
     async def run_all():
         await asyncio.gather(*(one(c, p) for c, p in paths))
