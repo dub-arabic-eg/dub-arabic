@@ -79,14 +79,35 @@ def transcribe(audio, model_size="base"):
     return text, info.language
 
 
+def _has_arabic(s):
+    return sum(1 for c in s if "\u0600" <= c <= "\u06FF") >= 3
+
+
+def _gtx(chunk, src="en", tgt="ar"):
+    q = urllib.parse.urlencode({"client": "gtx", "sl": src, "tl": tgt, "dt": "t", "q": chunk[:1500]})
+    req = urllib.request.Request(
+        "https://translate.googleapis.com/translate_a/single?" + q,
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    with urllib.request.urlopen(req, timeout=40) as r:
+        d = json.load(r)
+    return "".join(seg[0] for seg in d[0] if seg[0])
+
+
 def _mymemory(chunk, src="en", tgt="ar"):
-    q = urllib.parse.urlencode({"q": chunk[:480], "langpair": f"{src}|{tgt}"})
+    q = urllib.parse.urlencode({"q": chunk[:480], "langpair": f"{src}|{tgt}", "mt": 1})
     with urllib.request.urlopen("https://api.mymemory.translated.net/get?" + q, timeout=40) as r:
         d = json.load(r)
     return d.get("responseData", {}).get("translatedText", "")
 
 
 def translate(text, src="en", tgt="ar"):
+    """Translate chunk by chunk, and never accept a chunk that is not in the target script.
+
+    MyMemory is a translation-memory service: without mt=1 it sometimes returns a
+    match in a totally different language (seen: Portuguese for an English->Arabic
+    request), which then gets read out by the Arabic voice as gibberish.
+    """
     parts = re.split(r"(?<=[.!?])\s+", text)
     chunks, cur = [], ""
     for p in parts:
@@ -99,10 +120,16 @@ def translate(text, src="en", tgt="ar"):
         chunks.append(cur)
     out = []
     for c in chunks:
-        try:
-            out.append(_mymemory(c, src, tgt))
-        except Exception:
-            out.append(c)
+        got = ""
+        for fn in (_gtx, _mymemory):
+            try:
+                cand = fn(c, src, tgt)
+            except Exception:
+                continue
+            if cand and _has_arabic(cand):
+                got = cand
+                break
+        out.append(got or c)
     return " ".join(out)
 
 
