@@ -12,6 +12,8 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+import captions
+
 WORK = os.environ.get("DUB_WORKDIR", tempfile.gettempdir())
 
 
@@ -75,8 +77,10 @@ def transcribe(audio, model_size="base"):
     raw = _run_bytes(["ffmpeg", "-v", "error", "-i", audio, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"]).stdout
     pcm = np.frombuffer(raw, dtype=np.float32)
     segs, info = model.transcribe(pcm, vad_filter=True, beam_size=1)
-    text = " ".join(s.text.strip() for s in segs).strip()
-    return text, info.language
+    segments = [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segs]
+    segments = [s for s in segments if s["text"]]
+    text = " ".join(s["text"] for s in segments).strip()
+    return text, info.language, segments
 
 
 def _has_arabic(s):
@@ -220,7 +224,15 @@ def speaker_reference(audio, outdir, seconds=12):
     return ref
 
 
-def fit_and_mux(video, audio, out_path):
+def _spread_cues(text, total_seconds, max_chars=80):
+    import captions as _c
+    pieces = _c._wrap(text, max_chars) or [text]
+    step = total_seconds / max(1, len(pieces))
+    return [{"start": i * step, "end": min(total_seconds, (i + 1) * step), "text": p}
+            for i, p in enumerate(pieces)]
+
+
+def fit_and_mux(video, audio, out_path, cues=None, captions_mode="arabic_only", band=None):
     vdur = duration(video)
     adur = duration(audio)
     tempo = (adur / vdur) if vdur and adur else 1.0
@@ -229,10 +241,14 @@ def fit_and_mux(video, audio, out_path):
     fitted = os.path.join(os.path.dirname(out_path), "fit.wav")
     _run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-filter:a",
           filt + "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "2", fitted])
-    _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", fitted,
-          "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "veryfast",
-          "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-          "-shortest", "-movflags", "+faststart", out_path])
+    if captions_mode != "none" and cues:
+        import captions as _c
+        _c.burn(video, fitted, out_path, cues, mode=captions_mode, band=band)
+    else:
+        _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", fitted,
+              "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "veryfast",
+              "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+              "-shortest", "-movflags", "+faststart", out_path])
     return out_path, tempo
 
 
@@ -247,7 +263,7 @@ def loudness(path):
 
 
 def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
-        voice="ar-EG-ShakirNeural", tts_mode="edge", progress=None):
+        voice="ar-EG-ShakirNeural", tts_mode="edge", captions_mode="arabic_only", progress=None):
     """Full pipeline. tts_mode: 'edge' (fast, free) or 'clone' (Chatterbox, needs RAM/GPU)."""
     outdir = outdir or tempfile.mkdtemp(prefix="dub_", dir=WORK)
     say = progress or (lambda *a, **k: None)
@@ -257,13 +273,23 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
     say("فك الصوت…")
     audio = extract_audio(video, outdir)
 
+    segments, en = [], ""
     if arabic_text:
-        ar, en = arabic_text, ""
+        ar = arabic_text
     else:
         say("تفريغ الكلام…")
-        en, lang = transcribe(audio, model_size)
+        en, lang, segments = transcribe(audio, model_size)
         say("ترجمة…")
-        ar = translate(en, src=lang if lang in ("en",) else "en", tgt=target_lang)
+        src_lang = lang if lang in ("en",) else "en"
+        ar_parts = []
+        for seg in segments:
+            try:
+                ar_parts.append(translate(seg["text"], src=src_lang, tgt=target_lang))
+            except Exception:
+                raise
+        ar = " ".join(ar_parts)
+        segments = [{"start": sg["start"], "end": sg["end"], "text": ar_parts[i]}
+                    for i, sg in enumerate(segments)]
 
     if not (ar or "").strip():
         raise RuntimeError("الفيديو ده مافيهوش كلام مفهوم — لازم فيديو فيه حد بيتكلم")
@@ -277,11 +303,23 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
 
     say("تركيب الصوت على الفيديو…")
     out = os.path.join(outdir, "dubbed.mp4")
-    out, tempo = fit_and_mux(video, tts, out)
+    if arabic_text and not segments:
+        vdur = duration(video) or 1.0
+        cues = _spread_cues(arabic_text, vdur)
+    else:
+        cues = captions.build_cues(segments) if segments else []
+    srt_path = os.path.join(outdir, "arabic.srt")
+    if cues:
+        captions.write_srt(cues, srt_path)
+    band = captions.detect_caption_band(video) if captions_mode != "none" else None
+    out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode, band=band)
 
     return {
         "video": out,
         "translate_fallbacks": list(LAST_TRANSLATE_FALLBACKS),
+        "srt": srt_path if os.path.exists(srt_path) else None,
+        "captions": len(cues),
+        "caption_max_chars": max((len(c["text"]) for c in cues), default=0),
         "transcript_en": en,
         "text_ar": ar,
         "tempo": round(tempo, 3),
