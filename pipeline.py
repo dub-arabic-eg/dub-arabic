@@ -210,15 +210,21 @@ def fetch_video(src, outdir):
         [],
     ]
     err = ""
+    import time as _t
     for extra in attempts:
-        for f in os.listdir(outdir):
-            if f.startswith("source."):
-                os.remove(os.path.join(outdir, f))
-        r = _run(base + extra + [src], timeout=600)
-        for f in os.listdir(outdir):
-            if f.startswith("source."):
-                return os.path.join(outdir, f)
-        err = (r.stderr or "")[-300:]
+        for try_i in range(2):
+            for f in os.listdir(outdir):
+                if f.startswith("source."):
+                    os.remove(os.path.join(outdir, f))
+            r = _run(base + extra + [src], timeout=600)
+            for f in os.listdir(outdir):
+                if f.startswith("source."):
+                    return os.path.join(outdir, f)
+            err = (r.stderr or "")[-300:]
+            if "403" in err or "Forbidden" in err or "429" in err:
+                _t.sleep(3)      # the site throttles the server IP; one more go after a pause
+                continue
+            break
 
     direct = os.path.join(outdir, "source.mp4")
     hdrs = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9",
@@ -228,12 +234,15 @@ def fetch_video(src, outdir):
         (_proxy_url(src, ua=UA), {"User-Agent": UA}, "بروكسي"),
         (src, {"User-Agent": "Mozilla/5.0"}, "مباشر بدون هيدرز"),
     ):
-        try:
-            _download(attempt_url, direct, attempt_headers)
-            if os.path.getsize(direct) > 20000 and _is_video_file(direct):
-                return direct
-        except Exception as exc:
-            err = f"{label}: {exc}"
+        for try_i in range(2):
+            if try_i:
+                _t.sleep(3)
+            try:
+                _download(attempt_url, direct, attempt_headers)
+                if os.path.getsize(direct) > 20000 and _is_video_file(direct):
+                    return direct
+            except Exception as exc:
+                err = f"{label}: {exc}"
 
     # The site answered with its web page instead of the file. Read the media URL
     # out of that page and pull the stream through the same proxy.
@@ -521,6 +530,133 @@ def tts_edge(text, voice="ar-EG-ShakirNeural", outdir=None, concurrency=16):
     return cached
 
 
+def tts_pairs(pairs, outdir=None, concurrency=16):
+    """One audio file per (text, voice) pair, generated in parallel, cached by text+voice."""
+    import hashlib
+    import edge_tts
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    work = os.path.join(outdir or WORK)
+    os.makedirs(work, exist_ok=True)
+    sem = asyncio.Semaphore(max(1, concurrency))
+    errors = []
+    used = {"edge": 0, "gtts": 0}
+
+    def _gtts(chunk, path):
+        from gtts import gTTS
+        gTTS(text=chunk, lang="ar", tld="com.eg").save(path)
+        return os.path.exists(path) and os.path.getsize(path) > 1000
+
+    async def one(text, voice):
+        h = hashlib.sha1((voice + "|" + text).encode("utf-8")).hexdigest()[:16]
+        path = os.path.join(CACHE_DIR, h + ".mp3")
+        if os.path.exists(path) and os.path.getsize(path) > 1000:
+            return path
+        async with sem:
+            for _ in range(3):
+                try:
+                    await edge_tts.Communicate(text, voice).save(path)
+                    if os.path.exists(path) and os.path.getsize(path) > 1000:
+                        used["edge"] += 1
+                        return path
+                except Exception as exc:
+                    errors.append("edge:" + repr(exc)[:100])
+                    await asyncio.sleep(2.0)
+            try:
+                if await asyncio.to_thread(_gtts, text, path):
+                    used["gtts"] += 1
+                    return path
+            except Exception as exc:
+                errors.append("gtts:" + repr(exc)[:100])
+            raise RuntimeError("تعذر توليد الصوت لجزء من النص | " + " | ".join(errors[-3:]))
+
+    async def run_all():
+        return await asyncio.gather(*(one(t, v) for t, v in pairs))
+
+    paths = list(asyncio.run(run_all()))
+    global LAST_VOICE
+    LAST_VOICE = "edge-tts %d · gTTS %d" % (used["edge"], used["gtts"])
+    return paths
+
+
+def _pcm16k(path):
+    import numpy as np
+    r = _run_bytes(["ffmpeg", "-v", "error", "-i", path, "-f", "f32le",
+                    "-ac", "1", "-ar", "16000", "-"])
+    return np.frombuffer(r.stdout, dtype=np.float32)
+
+
+def estimate_f0(samples, sr, start, end):
+    """Median fundamental frequency of one segment, by autocorrelation."""
+    import numpy as np
+    seg = samples[int(start * sr):int(end * sr)]
+    if len(seg) < int(0.15 * sr):
+        return 0.0
+    win = int(0.04 * sr)
+    hop = int(0.02 * sr)
+    lo, hi = int(sr / 320), int(sr / 70)
+    f0s = []
+    for i in range(0, max(1, len(seg) - win), hop):
+        frame = seg[i:i + win]
+        if len(frame) < win:
+            break
+        frame = frame - frame.mean()
+        if float((frame ** 2).mean()) < 5e-4:
+            continue
+        ac = np.correlate(frame, frame, mode="full")[win - 1:]
+        if hi >= len(ac):
+            continue
+        k = int(np.argmax(ac[lo:hi])) + lo
+        if k > 0 and ac[k] > 0.3 * ac[0]:
+            f0s.append(sr / k)
+    return float(np.median(f0s)) if f0s else 0.0
+
+
+def speaker_of(f0):
+    """Male vs female from median F0.
+
+    The textbook ranges (male 85-165, female 165-255) overlap badly in real speech: a
+    woman with a low voice sits around 150-160 Hz and would be read as male. 145 Hz is
+    the split that held up on measured clips; anything outside 70-300 Hz is unclear and
+    keeps the default voice.
+    """
+    if 70 <= f0 < 145:
+        return "male"
+    if 145 <= f0 <= 300:
+        return "female"
+    return None
+
+
+def assemble_timeline(items, total, out_wav, sr=44100):
+    """Place each generated clip at its own start time on a silent track of the video length."""
+    import wave
+    import numpy as np
+    n = max(1, int((total or 1) * sr))
+    buf = np.zeros(n, dtype=np.float32)
+    for path, start in items:
+        r = _run_bytes(["ffmpeg", "-v", "error", "-i", path, "-f", "f32le",
+                        "-ac", "1", "-ar", str(sr), "-"])
+        data = np.frombuffer(r.stdout, dtype=np.float32)
+        if not len(data):
+            continue
+        off = int(max(0.0, start) * sr)
+        if off >= n:
+            continue
+        end = min(n, off + len(data))
+        buf[off:end] += data[:end - off]
+    peak = float(np.max(np.abs(buf))) if n else 0.0
+    if peak > 0.99:
+        buf = buf * (0.99 / peak)
+    pcm = (buf * 32767).astype("<i2")
+    stereo = np.repeat(pcm.reshape(-1, 1), 2, axis=1)
+    with wave.open(out_wav, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(stereo.tobytes())
+    return out_wav
+
+
 def clone_tts(text, ref_audio, lang="ar", outdir=None, device="cpu"):
     """Chatterbox Multilingual V3 (MIT) — clones the speaker. Heavy: needs ~2GB+ RAM."""
     import torchaudio as ta
@@ -548,13 +684,15 @@ def _spread_cues(text, total_seconds, max_chars=80):
             for i, p in enumerate(pieces)]
 
 
-def fit_and_mux(video, audio, out_path, cues=None, captions_mode="arabic_only", band=None):
+def fit_and_mux(video, audio, out_path, cues=None, captions_mode="arabic_only", band=None,
+                already_timed=False):
     vdur = duration(video)
     adur = duration(audio)
-    tempo = (adur / vdur) if vdur and adur else 1.0
+    tempo = 1.0 if already_timed else ((adur / vdur) if vdur and adur else 1.0)
     # Only stretch when the two are close. A clip with a few seconds of speech in a
     # long video would otherwise be slowed to a crawl; it is padded with silence instead.
-    tempo = max(0.85, min(1.6, tempo)) if 0.7 <= tempo <= 2.0 else 1.0
+    if not already_timed:
+        tempo = max(0.85, min(1.6, tempo)) if 0.7 <= tempo <= 2.0 else 1.0
     filt = f"atempo={tempo:.4f}," if abs(tempo - 1) > 0.01 else ""
     fitted = os.path.join(os.path.dirname(out_path), "fit.wav")
     _run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-filter:a",
@@ -582,7 +720,8 @@ def loudness(path):
 
 
 def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
-        voice="ar-EG-ShakirNeural", tts_mode="edge", captions_mode="arabic_only", progress=None):
+        voice="ar-EG-ShakirNeural", tts_mode="edge", captions_mode="arabic_only", progress=None,
+        speakers="auto", male_voice="ar-EG-ShakirNeural", female_voice="ar-EG-SalmaNeural"):
     """Full pipeline. tts_mode: 'edge' (fast, free) or 'clone' (Chatterbox, needs RAM/GPU)."""
     outdir = outdir or tempfile.mkdtemp(prefix="dub_", dir=WORK)
     say = progress or (lambda *a, **k: None)
@@ -649,9 +788,29 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         raise RuntimeError("الفيديو ده مافيهوش كلام مفهوم — لازم فيديو فيه حد بيتكلم")
 
     say("توليد الصوت العربي…")
+    counts = {"male": 0, "female": 0, "unknown": 0}
+    timed = None
     if tts_mode == "clone":
         ref = speaker_reference(audio, outdir)
         tts = clone_tts(ar, ref, lang=target_lang, outdir=outdir)
+    elif speakers == "auto" and segments:
+        # Give each line the voice that matches its own pitch, then lay the lines back
+        # on the original timeline so the dub still starts where the speech starts.
+        try:
+            pcm = _pcm16k(audio)
+            pairs, starts = [], []
+            for sg in segments:
+                who = speaker_of(estimate_f0(pcm, 16000, sg["start"], sg["end"]))
+                pairs.append((sg["text"], male_voice if who == "male"
+                              else female_voice if who == "female" else voice))
+                starts.append(sg["start"])
+                counts[who or "unknown"] += 1
+            parts = tts_pairs(pairs, outdir=outdir)
+            timed = assemble_timeline(list(zip(parts, starts)), duration(video),
+                                      os.path.join(outdir, "timeline.wav"))
+            tts = timed
+        except Exception as exc:
+            raise RuntimeError("الصوت: " + str(exc)[:300])
     else:
         try:
             tts = tts_edge(ar, voice=voice, outdir=outdir)
@@ -671,7 +830,8 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         captions.write_srt(cues, srt_path)
     band = captions.detect_caption_band(video) if captions_mode != "none" else None
     try:
-        out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode, band=band)
+        out, tempo = fit_and_mux(video, tts, out, cues=cues, captions_mode=captions_mode,
+                                 band=band, already_timed=bool(timed))
     except Exception as exc:
         raise RuntimeError("الدمج: " + repr(exc)[:200])
 
@@ -683,6 +843,7 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         "total": round(_t.time() - _t0, 1),
         "translate_fallbacks": list(LAST_TRANSLATE_FALLBACKS),
         "voice_engine": LAST_VOICE,
+        "speakers": counts,
         "srt": srt_path if os.path.exists(srt_path) else None,
         "captions": len(cues),
         "caption_max_chars": max((len(c["text"]) for c in cues), default=0),
