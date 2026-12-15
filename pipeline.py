@@ -101,11 +101,12 @@ def _page_media_url(html):
         elif fmt == "hls" and height <= 720:
             if best_hls is None or height > best_hls[0]:
                 best_hls = (height, url)
+    out = []
     if best_mp4:
-        return best_mp4[1]
+        out.append(best_mp4[1])
     if best_hls:
-        return best_hls[1]
-    return None
+        out.append(best_hls[1])
+    return out
 
 
 def _proxy_bytes(url, ref=None, timeout=90):
@@ -253,14 +254,14 @@ def fetch_video(src, outdir):
                 page = f.read(4_000_000).decode("utf-8", "replace")
     except Exception:
         page = ""
-    media = _page_media_url(page) if page else None
-    if media:
+    media = _page_media_url(page) if page else []
+    for cand in (media or []):
         try:
-            if ".m3u8" in media:
-                out = _hls_via_proxy(media, outdir, ref=src)
+            if ".m3u8" in cand:
+                out = _hls_via_proxy(cand, outdir, ref=src)
             else:
                 out = os.path.join(outdir, "source.mp4")
-                _download(_proxy_url(media, ref=src, ua=UA), out, {"User-Agent": UA})
+                _download(_proxy_url(cand, ref=src, ua=UA), out, {"User-Agent": UA})
             if _is_video_file(out) and duration(out) > 0:
                 return out
             err += " | الملف اللي رجع مش فيديو"
