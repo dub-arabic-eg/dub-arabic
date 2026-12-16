@@ -660,7 +660,8 @@ def assemble_timeline(items, total, out_wav, sr=44100):
 
 MSA_BLOCK = ["التحدث", "المبدعين", "صانعة", "أحلامك", "التي", "الذي", "هذه", "هذا", "سوف",
              "ليس", "ليست", "جداً", "جدا", "كذلك", "أيضاً", "أيضا", "من أجل", "يجب أن",
-             "يمكنك", "يمكن أن", "الذين", "اللاتي", "بشكل", "قام بـ", "إن ", "أن "]
+             "يمكنك", "يمكن أن", "الذين", "اللاتي", "بشكل", "إليك", "ما أقدرش",
+             "لازم يكون", "أكتر راحة", "مهلا", "إن يكون", "أن يكون"]
 
 EG_PROMPT = (
     "حوّل الجملة دي لعامية مصرية زي اللي بتتقال في الشارع. "
@@ -688,14 +689,38 @@ def _has_msa(text):
     return any(w.strip() in (text or "") for w in MSA_BLOCK if w.strip())
 
 
-def _groq_rewrite(text, key, timeout=20):
+MSA_SCRUB = [("جداً", "أوي"), ("جدا", "أوي"), ("التي", "اللي"), ("الذي", "اللي"),
+             ("الذين", "اللي"), ("هذه", "دي"), ("هذا", "ده"), ("ليس", "مش"),
+             ("ليست", "مش"), ("سوف", "هـ"), ("أيضاً", "كمان"), ("أيضا", "كمان"),
+             ("كذلك", "كمان"), ("يمكنك", "تقدر"), ("يمكن أن", "تقدر"), ("بشكل", "بطريقة"),
+             ("ولديهم", "وعندهم"), ("لديهم", "عندهم"), ("مثل", "زي"), ("إليك", "خد"),
+             ("صانعة", "بتعمل"), ("أحلامك", "اللي في دماغك"), ("التحدث", "الكلام"),
+             ("المبدعين", "الناس اللي بتعمل محتوى"), ("مهلا", "استنى"),
+             ("إن يكون", "يبقى"), ("أن يكون", "يبقى"), ("لازم يكون", "لازم يبقى"),
+             ("أكتر راحة", "أريح"), ("اللاتي", "اللي"), ("من أجل", "عشان"),
+             ("يجب أن", "لازم"), ("قام بـ", "عمل")]
+
+
+def _msa_scrub(text):
+    """Last line of defence: swap the worst MSA words, whole words only.
+
+    Plain str.replace here turns «مكسوفة» into «مكهـة» (it contains «سوف»), so every
+    replacement is bounded by non-Arabic-letter characters.
+    """
+    out = text or ""
+    for a, b in MSA_SCRUB:
+        out = re.sub(r"(?<![\u0621-\u064A])" + re.escape(a) + r"(?![\u0621-\u064A])", b, out)
+    return out
+
+
+def _groq_rewrite(text, key, timeout=20, model=None, prompt=None):
     import urllib.request
     body = json.dumps({
-        "model": os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"),
+        "model": model or os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"),
         "temperature": 0.3,
         "max_tokens": 400,
         "messages": [
-            {"role": "system", "content": EG_PROMPT},
+            {"role": "system", "content": prompt or EG_PROMPT},
             {"role": "user", "content": text},
         ],
     }).encode()
@@ -709,23 +734,65 @@ def _groq_rewrite(text, key, timeout=20):
     return (out["choices"][0]["message"]["content"] or "").strip()
 
 
+EG_FEWSHOT = (
+    "أمثلة:\n"
+    "«عليك التحدث مع الكاميرا» ← «عليك الكلام مع الكاميرا»\n"
+    "«يجب أن تكون جداً واثق» ← «لازم تكون واثق أوي»\n"
+    "«هذا الأمر ليس صعباً» ← «ده مش صعب»\n"
+    "«يمكنك تصوير الفيديو مرة أخرى» ← «تقدر تصور الفيديو تاني»\n"
+    "«صانعة المحتوى» ← «اللي بتعمل محتوى» · «أحلامك» ← «اللي في دماغك» · «إليك» ← «خد»\n"
+    "مصطلحات بتفضل زي ما هي: محتوى، الكاميرا، جمهور، متابعين.\n"
+    "بنفس طول الجملة الأصلية، من غير أي زيادة أو شرح. رجّع الجملة المصرية بس."
+)
+
+
+def _first_sentence(text):
+    """Keep only the first sentence of a model reply: a cue has to stay one line long."""
+    t = (text or "").strip().strip('"').strip("«»").strip()
+    if not t:
+        return t
+    cut = len(t)
+    for mark in ("؟", "?", "!", ".", "\n"):
+        i = t.find(mark)
+        if i != -1:
+            cut = min(cut, i + 1)
+    return t[:cut].strip()
+
+
+def _bad_output(out, src):
+    if not out or _has_msa(out):
+        return True
+    if len(out.strip()) < 0.6 * max(1, len((src or "").strip())):
+        return True
+    if len(out.strip()) > 1.5 * max(1, len((src or "").strip())):
+        return True
+    return False
+
+
 def to_egyptian_llm(text, key=None, log=None):
-    """Rewrite a sentence in Egyptian colloquial with a free LLM, then reject MSA leftovers."""
+    """Rewrite a sentence in Egyptian colloquial, two attempts, then reject what still fails."""
     key = key or groq_key()
     if not key or not (text or "").strip():
         return text, False
-    try:
-        out = _groq_rewrite(text, key)
-        if out and _has_msa(out):
-            out2 = _groq_rewrite(text + "\n(عامية مصرية بس، من غير أي كلمة فصحى)", key)
-            if out2 and not _has_msa(out2):
-                return out2, True
-            return out or text, False
-        return out or text, True
-    except Exception as exc:
-        if log is not None:
-            log.append(repr(exc)[:80])
-        return text, False
+    first_model = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
+    tries = [
+        (first_model, EG_PROMPT + "\n" + EG_FEWSHOT),
+        ("allam-2-7b", EG_PROMPT + "\n" + EG_FEWSHOT),
+    ]
+    best = text
+    for model, prompt in tries:
+        try:
+            out = _groq_rewrite(text, key, model=model, prompt=prompt)
+        except Exception as exc:
+            if log is not None:
+                log.append(model + ":" + repr(exc)[:60])
+            continue
+        out = _first_sentence(out)
+        if not _bad_output(out, text):
+            return out, True
+        best = out or best
+    # both attempts failed the filter: keep the original line so the timing stays sane
+    return text, False
 
 
 def clone_tts(text, ref_audio, lang="ar", outdir=None, device="cpu"):
@@ -853,11 +920,14 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
                 raise
             if groq_key():
                 new, ok = to_egyptian_llm(ar_seg, log=_llm_errors)
+                if not ok:
+                    _rejected += 1
                 if new != ar_seg:
                     ar_seg = new
                     _rewritten += 1
-                    if not ok:
-                        _rejected += 1
+                ar_seg = _msa_scrub(ar_seg)
+            else:
+                ar_seg = _msa_scrub(ar_seg)
             ar_parts.append(ar_seg)
         ar = " ".join(ar_parts)
         mark("translate")
