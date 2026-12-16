@@ -101,11 +101,13 @@ def _page_media_url(html):
         elif fmt == "hls" and height <= 720:
             if best_hls is None or height > best_hls[0]:
                 best_hls = (height, url)
+    # HLS first: the site's own mp4 "get_media" link needs a browser session and comes
+    # back as an HTML page from the server, while the HLS playlist downloads fine.
     out = []
-    if best_mp4:
-        out.append(best_mp4[1])
     if best_hls:
         out.append(best_hls[1])
+    if best_mp4:
+        out.append(best_mp4[1])
     return out
 
 
