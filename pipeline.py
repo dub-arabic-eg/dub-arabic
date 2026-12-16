@@ -327,6 +327,48 @@ def transcribe(audio, model_size="base", language=None):
     return text, info.language, segments
 
 
+EG_ALL_PROMPT = (
+    "دي محادثة واحدة متقسّمة سطور. ترجمها كلها للعامية المصرية اللي بتتقال في الشارع، "
+    "والترجمة لازم تكون مترابطة زي حد بيتكلم مش جمل مقطوعة.\n"
+    "أمثلة:\n«You need to talk to the camera» ← «عليك الكلام مع الكاميرا»\n"
+    "«It is not easy at first» ← «مش ساهل في الأول»\n"
+    "«I always suggest» ← «أنا دايماً بقترح»\n"
+    "«What can you do» ← «تعمل إيه»\n"
+    "«You have to be consistent» ← «لازم تبقى مستمر»\n"
+    "ممنوع: إلى، إن تعمله، عليك، القيام، أيها، التي، الذي، هذه، سوف، ليس، جدا.\n"
+    "رجّع JSON بس بالشكل: [{\"i\": 0, \"ar\": \"…\"}] بنفس عدد السطور وبنفس الترتيب."
+)
+
+
+def translate_all(segments, key=None):
+    """Translate the whole transcript in one call so the lines read as one conversation."""
+    key = key or groq_key()
+    if not key or not segments:
+        return None
+    numbered = "\n".join("%d| %s" % (i, sg["text"]) for i, sg in enumerate(segments))
+    try:
+        out = _groq_chat(EG_ALL_PROMPT, numbered, key, timeout=60)
+    except Exception:
+        return None
+    import re as _re
+    m = _re.search(r"\[.*\]", out or "", _re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return None
+    got = {}
+    for item in data:
+        try:
+            got[int(item["i"])] = str(item["ar"]).strip()
+        except Exception:
+            continue
+    if len(got) != len(segments):
+        return None
+    return [got[i] for i in range(len(segments))]
+
+
 def fix_transcript(segments, key=None):
     """One pass over the whole transcript to repair words whisper misheard.
 
@@ -974,7 +1016,13 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         src_lang = lang if lang in ("en",) else "en"
         ar_parts = []
         _llm_errors, _rewritten, _rejected = [], 0, 0
-        for seg in segments:
+        _all = translate_all(segments) if groq_key() else None
+        if _all:
+            for i, sg in enumerate(segments):
+                ar_parts.append(_msa_scrub(_all[i]))
+            _rewritten = len(ar_parts)
+        else:
+         for seg in segments:
             try:
                 ar_seg = egyptian.to_egyptian(
                     translate(seg["text"], src=src_lang, tgt=target_lang))
