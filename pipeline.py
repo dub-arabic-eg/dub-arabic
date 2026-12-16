@@ -354,7 +354,8 @@ def translate_all(segments, key=None, chunk=9, gap=6.0):
     lines = [sg["text"] for sg in segments]
     context = "\n".join("%d| %s" % (i, t) for i, t in enumerate(lines))
     result = {}
-    models = [os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"), "openai/gpt-oss-20b"]
+    # gpt-oss-20b first: qwen's free quota is 100 requests a day and it runs out fast.
+    models = [os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"), "qwen/qwen3.8-27b"]
     for start_i in range(0, len(lines), chunk):
         part = "\n".join("%d| %s" % (i, lines[i]) for i in range(start_i, min(len(lines), start_i + chunk)))
         user = "النص الكامل للسياق:\n%s\n\nترجم السطور دي بس:\n%s" % (context, part)
@@ -813,6 +814,7 @@ MSA_SCRUB = [("جداً", "أوي"), ("جدا", "أوي"), ("التي", "الل�
              ("ولديهم", "وعندهم"), ("لديهم", "عندهم"), ("مثل", "زي"), ("إليك", "خد"),
              ("صانعة", "بتعمل"), ("أحلامك", "اللي في دماغك"), ("التحدث", "الكلام"),
              ("المبدعين", "الناس اللي بتعمل محتوى"), ("مهلا", "استنى"),
+             ("كاتب محتوى", "صانع محتوى"), ("خجول", "مكسوف"), ("الشي ده", "ده"),
              ("إن يكون", "يبقى"), ("أن يكون", "يبقى"), ("لازم يكون", "لازم يبقى"),
              ("أكتر راحة", "أريح"), ("اللاتي", "اللي"), ("من أجل", "عشان"),
              ("يجب أن", "لازم"), ("قام بـ", "عمل")]
