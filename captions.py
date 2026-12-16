@@ -144,10 +144,12 @@ def write_srt(cues, path):
 def write_ass(cues, path, w, h, band=None, strip_height=0, font_size=None):
     """ASS subtitles. When a caption band exists the text is centred inside it."""
     if font_size is None:
-        font_size = max(28, min(56, int(h * 0.05)))
+        # Amiri at 64px renders a 32px-tall glyph on a 720-tall frame (measured), which
+        # is the readable size on a phone. Scaled from the frame height, not the width.
+        font_size = max(30, int(round(h * 0.089)))
     if band and strip_height == 0:
-        cy = (band[0] + band[1]) / 2
-        margin_v = max(0, int(h - cy - font_size * 0.75))
+        # Style A: the caption sits at the top of the frame, over the covered original.
+        margin_v = 14
     elif strip_height:
         margin_v = max(6, int(strip_height / 2 - font_size * 0.75))
     else:
@@ -161,7 +163,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Ar,{FONT_NAME},{font_size},&H00FFFFFF,&H00FFFFFF,&H66000000,&H66000000,-1,0,0,0,100,100,0,0,3,10,0,2,40,40,{margin_v},1
+Style: Ar,{FONT_NAME},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,14,0,8,24,24,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -170,7 +172,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(header)
         for c in cues:
             txt = c["text"].replace("\n", "\\N")
-            f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(c['end'])},Ar,,0,0,0,,{txt}\n")
+            # A cue that would need more than three lines is split in two at a word
+            # boundary, with the time halved, instead of shrinking the font.
+            limit = max(40, int(w / (font_size * 0.42)) * 3)
+            if len(txt) > limit:
+                words = txt.split(" ")
+                half = len(words) // 2
+                first, second = " ".join(words[:half]), " ".join(words[half:])
+                mid = (c["start"] + c["end"]) / 2
+                f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(mid)},Ar,,0,0,0,,{first}\n")
+                f.write(f"Dialogue: 0,{_ts_ass(mid)},{_ts_ass(c['end'])},Ar,,0,0,0,,{second}\n")
+            else:
+                f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(c['end'])},Ar,,0,0,0,,{txt}\n")
     return path
 
 
@@ -208,12 +221,7 @@ def burn(video, audio, out_path, cues, mode="arabic_only", band=None, font_file=
         if band:
             # Cover the original caption only as tall as the Arabic line needs: a full
             # band hides a third of a portrait frame and eats into the speaker's face.
-            cy = int((band[0] + band[1]) / 2)
-            _fs = max(28, min(56, int(h * 0.05)))
-            half = int(max(_fs * 1.15, min((band[1] - band[0]) / 2.0, _fs * 1.6)))
-            y0 = max(0, cy - half)
-            y1 = min(h, cy + half)
-            vf.append(f"drawbox=x=0:y={y0}:w={w}:h={y1 - y0}:color=black@1:t=fill")
+            vf.append(f"drawbox=x=0:y={band[0]}:w={w}:h={band[1] - band[0]}:color=black@1:t=fill")
         esc = ass_path.replace(":", "\\:").replace("'", "\\'")
         fdir = os.path.dirname(font_file).replace(":", "\\:").replace("'", "\\'")
         vf.append(f"subtitles='{esc}':fontsdir='{fdir}'")
