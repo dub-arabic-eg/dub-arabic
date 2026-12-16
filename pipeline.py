@@ -338,6 +338,8 @@ EG_ALL_PROMPT = (
     "so here's ← فيه\n"
     "this / that ← ده\n"
     "ممنوع: إنشاء · التي · الذي · سوف · ليس · أيها · القيام · إلى · إن تعمله · هم · نحن.\n"
+    "ممنوع تترجم cut حرفياً لو مش قصده قطع فعلي: I'm going to get the sticky part ← هاخد الجزء اللاصق (مش هقطع نفسي).\n"
+    "Velcro دايماً فيلكرو، وباتش/باتشات زي ما هي.\n"
     "أمثلة معتمدة:\n"
     "«Do you really want to become a content creator» ← «عايز تبقى بتعمل محتوى بجد؟»\n"
     "«but you're like camera shy?» ← «بس إنت مكسوف من الكاميرا؟»\n"
@@ -402,7 +404,7 @@ def translate_all(segments, key=None, chunk=9, gap=6.0):
     out = []
     failed = []
     for i, en in enumerate(lines):
-        ar = _msa_scrub(result.get(i, ""))
+        ar = _norm_ar(_msa_scrub(result.get(i, "")))
         if not _line_ok(en, ar):
             ar = ""
             failed.append(i)
@@ -418,7 +420,7 @@ def translate_all(segments, key=None, chunk=9, gap=6.0):
                 for item in json.loads(m.group(0)):
                     i = int(item.get("i", -1))
                     if i in failed:
-                        ar = _msa_scrub(str(item.get("ar", "")).strip())
+                        ar = _norm_ar(_msa_scrub(str(item.get("ar", "")).strip()))
                         if _line_ok(lines[i], ar):
                             out[i] = ar
         except Exception:
@@ -445,6 +447,21 @@ def _preterm(text):
             low = out.lower()
             idx = i + len(ar)
     return out.strip()
+
+
+_AR_FIX = [
+    (_re.compile(r"فيلكرو[يى]?|فيليكرو[يى]?|فلكرو[يى]?"), "فيلكرو"),
+    (_re.compile(r"أه يا باتشات"), "آه، الباتشات"),
+    (_re.compile(r"هقطع نفسي"), "هاخد الجزء اللاصق"),
+]
+
+
+def _norm_ar(text):
+    """Force the glossary words and known artifacts to one fixed form."""
+    out = text or ""
+    for pat, rep in _AR_FIX:
+        out = pat.sub(rep, out)
+    return out
 
 
 def _line_ok(en, ar):
