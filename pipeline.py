@@ -340,33 +340,52 @@ EG_ALL_PROMPT = (
 )
 
 
-def translate_all(segments, key=None):
-    """Translate the whole transcript in one call so the lines read as one conversation."""
+def translate_all(segments, key=None, chunk=9, gap=6.0):
+    """Translate the whole transcript in chunks, each call seeing the full text as context.
+
+    One call for everything hit Groq's free-tier rate limit (HTTP 429), so the lines go
+    in groups of nine with a pause between groups and two retries per group.
+    """
+    import time as _t
+    import re as _re
     key = key or groq_key()
     if not key or not segments:
         return None
-    numbered = "\n".join("%d| %s" % (i, sg["text"]) for i, sg in enumerate(segments))
-    try:
-        out = _groq_chat(EG_ALL_PROMPT, numbered, key, timeout=60)
-    except Exception:
+    lines = [sg["text"] for sg in segments]
+    context = "\n".join("%d| %s" % (i, t) for i, t in enumerate(lines))
+    result = {}
+    models = [os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"), "openai/gpt-oss-20b"]
+    for start_i in range(0, len(lines), chunk):
+        part = "\n".join("%d| %s" % (i, lines[i]) for i in range(start_i, min(len(lines), start_i + chunk)))
+        user = "النص الكامل للسياق:\n%s\n\nترجم السطور دي بس:\n%s" % (context, part)
+        got = None
+        for attempt in range(3):
+            model = models[0] if attempt < 2 else models[1]
+            try:
+                out = _groq_chat(EG_ALL_PROMPT, user, key, model=model, timeout=60)
+                m = _re.search(r"\[.*\]", out or "", _re.S)
+                if m:
+                    data = json.loads(m.group(0))
+                    got = {}
+                    for item in data:
+                        try:
+                            got[int(item["i"])] = str(item["ar"]).strip()
+                        except Exception:
+                            continue
+                    if got:
+                        break
+            except Exception as exc:
+                if "429" in repr(exc):
+                    _t.sleep(20)
+                    continue
+                _t.sleep(3)
+        if got:
+            result.update(got)
+        _t.sleep(gap)
+    if not result:
         return None
-    import re as _re
-    m = _re.search(r"\[.*\]", out or "", _re.S)
-    if not m:
-        return None
-    try:
-        data = json.loads(m.group(0))
-    except Exception:
-        return None
-    got = {}
-    for item in data:
-        try:
-            got[int(item["i"])] = str(item["ar"]).strip()
-        except Exception:
-            continue
-    if len(got) != len(segments):
-        return None
-    return [got[i] for i in range(len(segments))]
+    # a line with no translation stays empty: an empty cue beats a broken Arabic one
+    return [_msa_scrub(result[i]) if i in result else "" for i in range(len(lines))]
 
 
 def fix_transcript(segments, key=None):
@@ -1019,8 +1038,8 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         _all = translate_all(segments) if groq_key() else None
         if _all:
             for i, sg in enumerate(segments):
-                ar_parts.append(_msa_scrub(_all[i]))
-            _rewritten = len(ar_parts)
+                ar_parts.append(_all[i])
+            _rewritten = sum(1 for x in ar_parts if x)
         else:
          for seg in segments:
             try:
