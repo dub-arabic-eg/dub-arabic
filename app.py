@@ -17,17 +17,23 @@ for _m in ("egyptian", "captions", "pipeline"):
         pass
 
 def _health():
-    """Container memory and free disk, so a crash can be traced to a number."""
+    """Container memory and free disk, so a crash can be traced to a number.
+
+    /proc/meminfo reports the host on Streamlit Cloud, so the container's own limit
+    comes from the cgroup files instead.
+    """
     try:
-        mem = {}
-        with open("/proc/meminfo") as f:
-            for line in f:
-                k, v = line.split(":", 1)
-                mem[k] = int(v.strip().split()[0])
-        used = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) // 1024
-        total = mem.get("MemTotal", 0) // 1024
-        du = shutil.disk_usage("/tmp")
-        return "ذاكرة %d/%d ميجا · مساحة حرة %.0f ميجا" % (used, total, du.free / 1e6)
+        def _read(p, default=0):
+            try:
+                with open(p) as f:
+                    v = f.read().strip()
+                return default if v == "max" else int(v)
+            except Exception:
+                return default
+        cur = _read("/sys/fs/cgroup/memory.current")
+        mx = _read("/sys/fs/cgroup/memory.max") or _read("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        du = shutil.disk_usage("/")
+        return "ذاكرة الحاوية %d/%d ميجا · مساحة حرة %.0f ميجا" % (cur // 2**20, mx // 2**20, du.free / 2**20)
     except Exception as exc:
         return "مفيش قياس: " + repr(exc)[:60]
 
