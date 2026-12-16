@@ -91,25 +91,25 @@ def _wrap(text, max_chars=38):
     return lines
 
 
-def build_cues(segments, max_chars=38, max_seconds=4.0, min_seconds=1.6):
+def build_cues(segments, max_chars=38, max_seconds=4.0, min_seconds=1.6, max_lines=2):
     """segments -> caption cues that never cut a sentence in the middle."""
     import re as _re
 
     def pieces_of(text):
-        parts = [p.strip() for p in _re.split(r"(?<=[.!?؟])\s+", text) if p.strip()]
-        out = []
-        for part in parts:
-            lines = _wrap(part, max_chars)
-            if len(lines) <= 3:
-                out.append(part)
-                continue
-            chunks = [c.strip() for c in part.split("،") if c.strip()]
-            if len(chunks) > 1:
-                out.extend(chunks)
+        # Pack whole words into cues of at most max_lines lines; a sentence longer
+        # than that becomes two or three cues instead of shrinking the font.
+        limit = max(10, max_chars * max_lines)
+        words = (text or "").split()
+        out, cur = [], ""
+        for wd in words:
+            cand = (cur + " " + wd).strip()
+            if len(cand) <= limit or not cur:
+                cur = cand
             else:
-                words = part.split()
-                step = max(1, len(words) // 3)
-                out.extend(" ".join(words[i:i + step * 2]) for i in range(0, len(words), step * 2))
+                out.append(cur)
+                cur = wd
+        if cur:
+            out.append(cur)
         return out
 
     cues = []
@@ -186,8 +186,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     with open(path, "w", encoding="utf-8") as f:
         f.write(header)
+        fs = font_size or max(10, round(h * 0.089))
+        budget = max(10, int((w - 16) / (fs * 0.40)))
         for c in cues:
-            txt = c["text"].replace("\n", "\\N")
+            body = c["text"].strip()
+            if "\\N" not in body and "\n" not in body:
+                body = "\n".join(_wrap(body, budget))
+            txt = body.replace("\n", "\\N")
             # A cue that would need more than three lines is split in two at a word
             # boundary, with the time halved, instead of shrinking the font.
             f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(c['end'])},Ar,,0,0,0,,{txt}\n")
