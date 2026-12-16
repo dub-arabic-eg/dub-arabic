@@ -328,14 +328,27 @@ def transcribe(audio, model_size="base", language=None):
 
 
 EG_ALL_PROMPT = (
-    "دي محادثة واحدة متقسّمة سطور. ترجمها كلها للعامية المصرية اللي بتتقال في الشارع، "
-    "والترجمة لازم تكون مترابطة زي حد بيتكلم مش جمل مقطوعة.\n"
-    "أمثلة:\n«You need to talk to the camera» ← «عليك الكلام مع الكاميرا»\n"
-    "«It is not easy at first» ← «مش ساهل في الأول»\n"
-    "«I always suggest» ← «أنا دايماً بقترح»\n"
-    "«What can you do» ← «تعمل إيه»\n"
-    "«You have to be consistent» ← «لازم تبقى مستمر»\n"
-    "ممنوع: إلى، إن تعمله، عليك، القيام، أيها، التي، الذي، هذه، سوف، ليس، جدا.\n"
+    "دي محادثة واحدة متقسّمة سطور. ترجمها للعامية المصرية اللي بتتقال في الشارع، "
+    "جمل قصيرة زي الكلام الطبيعي مش ترجمة حرفية، والترجمة مترابطة زي حد بيتكلم.\n"
+    "قواعد إلزامية:\n"
+    "content creator ← بتعمل محتوى (مش كاتب ولا صانع)\n"
+    "camera shy ← مكسوف من الكاميرا (مش خجول)\n"
+    "oh my God ← يا نهار (مش يا إلهي)\n"
+    "I couldn't ← مش هقدر (مش ماقدرتش)\n"
+    "so here's ← فيه\n"
+    "this / that ← ده\n"
+    "ممنوع: إنشاء · التي · الذي · سوف · ليس · أيها · القيام · إلى · إن تعمله · هم · نحن.\n"
+    "أمثلة معتمدة:\n"
+    "«Do you really want to become a content creator» ← «عايز تبقى بتعمل محتوى بجد؟»\n"
+    "«but you're like camera shy?» ← «بس إنت مكسوف من الكاميرا؟»\n"
+    "«This is so much more common than you would think» ← «ده بيحصل مع ناس أكتر ما تتخيل»\n"
+    "«Whenever I'm doing one-on-one coaching calls» ← «كل ما بعمل كولات تدريب فردية»\n"
+    "«hey, you should be like talking more to the camera» ← «يا عم، إنت لازم تتكلم أكتر مع الكاميرا»\n"
+    "«having a more engaged following» ← «وتخلي متابعينك يتفاعلوا أكتر»\n"
+    "«and they're like, oh my God, I'm so camera shy» ← «وبيقولهولي: يا نهار، أنا مكسوف من الكاميرا»\n"
+    "«I couldn't do that» ← «مش هقدر أعمل كده»\n"
+    "«So here's an exercise that you can do» ← «فيه تمرين تعمله»\n"
+    "مصطلحات تفضل زي ما هي: فيلكرو (Velcro) · باتش (patch) · ستيكر (sticker) · سن روف (sunroof) · فيس تايم · تيك توك.\n"
     "رجّع JSON بس بالشكل: [{\"i\": 0, \"ar\": \"…\"}] بنفس عدد السطور وبنفس الترتيب."
 )
 
@@ -363,7 +376,8 @@ def translate_all(segments, key=None, chunk=9, gap=6.0):
         for attempt in range(3):
             model = models[0] if attempt < 2 else models[1]
             try:
-                out = _groq_chat(EG_ALL_PROMPT, user, key, model=model, timeout=60)
+                out = _groq_chat(EG_ALL_PROMPT, user, key, model=model, timeout=60,
+                                 max_tokens=3000, reasoning="low")
                 m = _re.search(r"\[.*\]", out or "", _re.S)
                 if m:
                     data = json.loads(m.group(0))
@@ -424,15 +438,18 @@ def fix_transcript(segments, key=None):
     return segments, fixed
 
 
-def _groq_chat(system, user, key, model=None, timeout=30):
+def _groq_chat(system, user, key, model=None, timeout=30, max_tokens=1500, reasoning=None):
     import urllib.request
-    body = json.dumps({
-        "model": model or os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"),
+    payload = {
+        "model": model or os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"),
         "temperature": 0.2,
-        "max_tokens": 1500,
+        "max_tokens": max_tokens,
         "messages": [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
-    }).encode()
+    }
+    if reasoning:
+        payload["reasoning_effort"] = reasoning
+    body = json.dumps(payload).encode()
     req = urllib.request.Request(
         "https://api.groq.com/openai/v1/chat/completions", data=body,
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
