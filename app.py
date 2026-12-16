@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import traceback
 
@@ -15,11 +16,28 @@ for _m in ("egyptian", "captions", "pipeline"):
     except Exception:
         pass
 
+def _health():
+    """Container memory and free disk, so a crash can be traced to a number."""
+    try:
+        mem = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                mem[k] = int(v.strip().split()[0])
+        used = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) // 1024
+        total = mem.get("MemTotal", 0) // 1024
+        du = shutil.disk_usage("/tmp")
+        return "ذاكرة %d/%d ميجا · مساحة حرة %.0f ميجا" % (used, total, du.free / 1e6)
+    except Exception as exc:
+        return "مفيش قياس: " + repr(exc)[:60]
+
+
 st.set_page_config(page_title="دوبلاج فيديو لعربي", page_icon="🎬", layout="centered")
 
 st.title("دوبلاج فيديو لعربي مصري")
 st.caption("إصدار 4 · بديل صوت gTTS")
 st.caption("الصق لينك فيديو أو ارفع ملف — يرجعلك نفس الفيديو بصوت عربي.")
+st.caption(_health())
 
 with st.form("dub_form"):
     url = st.text_input("لينك الفيديو", placeholder="https://www.youtube.com/watch?v=...")
