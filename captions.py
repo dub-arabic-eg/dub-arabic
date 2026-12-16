@@ -92,25 +92,41 @@ def _wrap(text, max_chars=38):
 
 
 def build_cues(segments, max_chars=38, max_seconds=4.0, min_seconds=1.6):
-    """segments: [{start, end, text}] -> caption cues of at most two short lines each."""
+    """segments -> caption cues that never cut a sentence in the middle."""
+    import re as _re
+
+    def pieces_of(text):
+        parts = [p.strip() for p in _re.split(r"(?<=[.!?؟])\s+", text) if p.strip()]
+        out = []
+        for part in parts:
+            lines = _wrap(part, max_chars)
+            if len(lines) <= 3:
+                out.append(part)
+                continue
+            chunks = [c.strip() for c in part.split("،") if c.strip()]
+            if len(chunks) > 1:
+                out.extend(chunks)
+            else:
+                words = part.split()
+                step = max(1, len(words) // 3)
+                out.extend(" ".join(words[i:i + step * 2]) for i in range(0, len(words), step * 2))
+        return out
+
     cues = []
     for seg in segments:
         text = (seg.get("text") or "").strip()
         if not text:
             continue
         start, end = float(seg["start"]), float(seg["end"])
-        lines = _wrap(text, max_chars)
-        # split into pieces of at most two lines
-        pieces = [" ".join(lines[i:i + 2]) for i in range(0, len(lines), 2)] or [text]
+        parts = pieces_of(text) or [text]
         span = max(end - start, min_seconds)
-        step = span / len(pieces)
-        for i, piece in enumerate(pieces):
-            s = start + i * step
-            e = min(end, s + max(min_seconds, min(step, max_seconds)))
-            if e - s < 0.8:
-                e = s + 0.8
-            cues.append({"start": s, "end": e, "text": piece})
-    # keep cues inside the video and non-overlapping
+        step = span / len(parts)
+        for i, piece in enumerate(parts):
+            s0 = start + i * step
+            e0 = min(end, s0 + max(min_seconds, min(step, max_seconds)))
+            if e0 - s0 < 0.8:
+                e0 = s0 + 0.8
+            cues.append({"start": s0, "end": e0, "text": piece})
     cues.sort(key=lambda c: c["start"])
     for i in range(1, len(cues)):
         if cues[i]["start"] < cues[i - 1]["end"]:
