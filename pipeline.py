@@ -348,7 +348,6 @@ EG_ALL_PROMPT = (
     "«and they're like, oh my God, I'm so camera shy» ← «وبيقولهولي: يا نهار، أنا مكسوف من الكاميرا»\n"
     "«I couldn't do that» ← «مش هقدر أعمل كده»\n"
     "«So here's an exercise that you can do» ← «فيه تمرين تعمله»\n"
-    "مصطلحات تفضل زي ما هي: فيلكرو (Velcro) · باتش (patch) · ستيكر (sticker) · سن روف (sunroof) · فيس تايم · تيك توك.\n"
     "رجّع JSON بس بالشكل: [{\"i\": 0, \"ar\": \"…\"}] بنفس عدد السطور وبنفس الترتيب."
 )
 
@@ -365,12 +364,13 @@ def translate_all(segments, key=None, chunk=9, gap=6.0):
     if not key or not segments:
         return None
     lines = [sg["text"] for sg in segments]
-    context = "\n".join("%d| %s" % (i, t) for i, t in enumerate(lines))
+    send = [_preterm(t) for t in lines]
+    context = "\n".join("%d| %s" % (i, t) for i, t in enumerate(send))
     result = {}
     # gpt-oss-20b first: qwen's free quota is 100 requests a day and it runs out fast.
     models = [os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"), "qwen/qwen3.8-27b"]
     for start_i in range(0, len(lines), chunk):
-        part = "\n".join("%d| %s" % (i, lines[i]) for i in range(start_i, min(len(lines), start_i + chunk)))
+        part = "\n".join("%d| %s" % (i, send[i]) for i in range(start_i, min(len(lines), start_i + chunk)))
         user = "النص الكامل للسياق:\n%s\n\nترجم السطور دي بس:\n%s" % (context, part)
         got = None
         for attempt in range(3):
@@ -399,8 +399,64 @@ def translate_all(segments, key=None, chunk=9, gap=6.0):
         _t.sleep(gap)
     if not result:
         return None
-    # a line with no translation stays empty: an empty cue beats a broken Arabic one
-    return [_msa_scrub(result[i]) if i in result else "" for i in range(len(lines))]
+    out = []
+    failed = []
+    for i, en in enumerate(lines):
+        ar = _msa_scrub(result.get(i, ""))
+        if not _line_ok(en, ar):
+            ar = ""
+            failed.append(i)
+        out.append(ar)
+    if failed:
+        # one retry for the lines that drifted, on their own so there is less to get wrong
+        part = "\n".join("%d| %s" % (i, lines[i]) for i in failed)
+        try:
+            again = _groq_chat(EG_ALL_PROMPT, "ترجم السطور دي بس، من غير أي زيادة:\n" + part,
+                               key, timeout=60, max_tokens=2000, reasoning="low")
+            m = _re.search(r"\[.*\]", again or "", _re.S)
+            if m:
+                for item in json.loads(m.group(0)):
+                    i = int(item.get("i", -1))
+                    if i in failed:
+                        ar = _msa_scrub(str(item.get("ar", "")).strip())
+                        if _line_ok(lines[i], ar):
+                            out[i] = ar
+        except Exception:
+            pass
+    return out
+
+
+TERMS = [("velcro", "فيلكرو"), ("patches", "باتشات"), ("patch", "باتش"),
+         ("stickers", "ستيكرات"), ("sticker", "ستيكر"), ("sunroof", "فتحة السقف"),
+         ("felt", "جوخ"), ("face time", "فيس تايم"), ("facetime", "فيس تايم")]
+
+
+def _preterm(text):
+    """Swap unusual English nouns for the Arabic word people actually use."""
+    out = " " + (text or "") + " "
+    low = out.lower()
+    for en, ar in TERMS:
+        idx = 0
+        while True:
+            i = low.find(en, idx)
+            if i < 0:
+                break
+            out = out[:i] + ar + out[i + len(en):]
+            low = out.lower()
+            idx = i + len(ar)
+    return out.strip()
+
+
+def _line_ok(en, ar):
+    """Reject a line that drifted: wrong length, banned words, or nothing at all."""
+    if not (ar or "").strip():
+        return False
+    if _has_msa(ar):
+        return False
+    we = max(1, len((en or "").split()))
+    wa = len(ar.split())
+    ratio = wa / we
+    return 0.35 <= ratio <= 1.8
 
 
 def fix_transcript(segments, key=None):
@@ -1059,6 +1115,9 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
             for i, sg in enumerate(segments):
                 ar_parts.append(_all[i])
             _rewritten = sum(1 for x in ar_parts if x)
+            _rejected = sum(1 for x in ar_parts if not x)
+            if segments and _rejected / len(segments) > 0.3:
+                raise RuntimeError("الفيديو ده صعب تفريغه — جرّب ترفعه بصوت أوضح أو اكتب النص العربي في الخانة")
         else:
          for seg in segments:
             try:
