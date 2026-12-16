@@ -1198,7 +1198,12 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         vdur = duration(video) or 1.0
         cues = _spread_cues(arabic_text, vdur)
     else:
-        cues = captions.build_cues(segments) if segments else []
+        # A portrait clip is narrow: 64px Amiri fits about fifteen characters a line,
+        # so the cue budget comes from the real width instead of a fixed 38.
+        _w, _h = captions.probe_size(video)
+        _fs = max(10, round((_h or 720) * 0.089))
+        _budget = max(10, int(((_w or 720) - 16) / (_fs * 0.40)))
+        cues = captions.build_cues(segments, max_chars=_budget, max_lines=2) if segments else []
     srt_path = os.path.join(outdir, "arabic.srt")
     if cues:
         captions.write_srt(cues, srt_path)
