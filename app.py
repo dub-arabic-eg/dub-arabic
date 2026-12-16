@@ -46,8 +46,10 @@ st.caption("الصق لينك فيديو أو ارفع ملف — يرجعلك �
 st.caption(_health())
 
 with st.form("dub_form"):
-    url = st.text_input("لينك الفيديو", placeholder="https://www.youtube.com/watch?v=...")
-    upload = st.file_uploader("أو ارفع فيديو", type=["mp4", "mov", "mkv", "webm", "m4v"])
+    upload = st.file_uploader("ارفع الفيديو (الأسهل — بيشتغل دايمًا)",
+                              type=["mp4", "mov", "mkv", "webm", "m4v"])
+    url = st.text_input("أو الصق لينك (بعض المواقع بتحجب التحميل من السيرفر — لو حصل، ارفع الملف)",
+                        placeholder="https://...")
     model_size = st.selectbox("حجم موديل التفريغ", ["auto", "tiny", "base", "small"], index=0,
                               help="أكبر = أدق وأبطأ. على السيرفر المجاني استخدم base.")
     speakers_choice = st.radio(
