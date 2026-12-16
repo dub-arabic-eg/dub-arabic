@@ -986,6 +986,24 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         raise RuntimeError("الدمج: " + repr(exc)[:200])
 
     mark("mux")
+
+    # A 15-minute video leaves ~500 MB of intermediates behind (HLS segments, the
+    # source file, two wav tracks). The free container died once right after such a
+    # run, so everything except the deliverables is removed as soon as the mux ends.
+    keep = {os.path.basename(out), os.path.basename(srt_path)}
+    for name in os.listdir(outdir):
+        pth = os.path.join(outdir, name)
+        if os.path.basename(pth) in keep:
+            continue
+        try:
+            if os.path.isdir(pth):
+                import shutil as _sh
+                _sh.rmtree(pth, ignore_errors=True)
+            else:
+                os.remove(pth)
+        except Exception:
+            pass
+
     _trim_cache()
     return {
         "video": out,
