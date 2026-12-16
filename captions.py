@@ -174,16 +174,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             txt = c["text"].replace("\n", "\\N")
             # A cue that would need more than three lines is split in two at a word
             # boundary, with the time halved, instead of shrinking the font.
-            limit = max(40, int(w / (font_size * 0.42)) * 3)
-            if len(txt) > limit:
-                words = txt.split(" ")
-                half = len(words) // 2
-                first, second = " ".join(words[:half]), " ".join(words[half:])
-                mid = (c["start"] + c["end"]) / 2
-                f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(mid)},Ar,,0,0,0,,{first}\n")
-                f.write(f"Dialogue: 0,{_ts_ass(mid)},{_ts_ass(c['end'])},Ar,,0,0,0,,{second}\n")
-            else:
-                f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(c['end'])},Ar,,0,0,0,,{txt}\n")
+            f.write(f"Dialogue: 0,{_ts_ass(c['start'])},{_ts_ass(c['end'])},Ar,,0,0,0,,{txt}\n")
     return path
 
 
