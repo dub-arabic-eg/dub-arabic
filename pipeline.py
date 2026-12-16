@@ -313,18 +313,72 @@ def extract_audio(video, outdir, sr=16000):
     return wav
 
 
-def transcribe(audio, model_size="base"):
+def transcribe(audio, model_size="base", language=None):
     import numpy as np
     from faster_whisper import WhisperModel
     model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=2)
     # decode with ffmpeg to raw PCM so we never depend on PyAV's API version
     raw = _run_bytes(["ffmpeg", "-v", "error", "-i", audio, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"]).stdout
     pcm = np.frombuffer(raw, dtype=np.float32)
-    segs, info = model.transcribe(pcm, vad_filter=True, beam_size=1)
+    segs, info = model.transcribe(pcm, vad_filter=True, beam_size=5, language=language)
     segments = [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in segs]
     segments = [s for s in segments if s["text"]]
     text = " ".join(s["text"] for s in segments).strip()
     return text, info.language, segments
+
+
+def fix_transcript(segments, key=None):
+    """One pass over the whole transcript to repair words whisper misheard.
+
+    Line-by-line context matters: a single wrong word ("hospital" for "hostel")
+    turns the translation into nonsense, and the model fixes it better when it can
+    read the surrounding lines.
+    """
+    key = key or groq_key()
+    if not key or not segments:
+        return segments, 0
+    import json as _json
+    lines = [sg["text"] for sg in segments]
+    numbered = "\n".join("%d| %s" % (i, t) for i, t in enumerate(lines))
+    prompt = ("دي تفريغ صوتي فيه أخطاء سماعية. صحّح الكلمات الغلط من السياق. "
+              "رجّع نفس عدد السطور بنفس الترتيب وبصيغة «رقم| النص»، من غير أي شرح.")
+    try:
+        out = _groq_chat(prompt, numbered, key)
+    except Exception:
+        return segments, 0
+    fixed = 0
+    for line in (out or "").splitlines():
+        if "|" not in line:
+            continue
+        head, _, body = line.partition("|")
+        try:
+            i = int(head.strip())
+        except Exception:
+            continue
+        body = body.strip()
+        if 0 <= i < len(segments) and body and body != lines[i]:
+            segments[i]["text"] = body
+            fixed += 1
+    return segments, fixed
+
+
+def _groq_chat(system, user, key, model=None, timeout=30):
+    import urllib.request
+    body = json.dumps({
+        "model": model or os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b"),
+        "temperature": 0.2,
+        "max_tokens": 1500,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions", data=body,
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                 "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = json.loads(r.read().decode())
+    return (out["choices"][0]["message"]["content"] or "").strip()
 
 
 def _has_arabic(s):
@@ -861,7 +915,8 @@ def loudness(path):
 
 def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         voice="ar-EG-ShakirNeural", tts_mode="edge", captions_mode="arabic_only", progress=None,
-        speakers="auto", male_voice="ar-EG-ShakirNeural", female_voice="ar-EG-SalmaNeural"):
+        speakers="auto", male_voice="ar-EG-ShakirNeural", female_voice="ar-EG-SalmaNeural",
+        src_lang_hint=None):
     """Full pipeline. tts_mode: 'edge' (fast, free) or 'clone' (Chatterbox, needs RAM/GPU)."""
     outdir = outdir or tempfile.mkdtemp(prefix="dub_", dir=WORK)
     say = progress or (lambda *a, **k: None)
@@ -904,11 +959,16 @@ def dub(src, outdir=None, model_size="base", target_lang="ar", arabic_text=None,
         vdur = duration(video)
         use_model = model_size
         if model_size == "auto":
-            use_model = "tiny" if vdur and vdur <= 60 else "base"
+            # small is the smallest model that stops mishearing whole sentences; a
+            # long video still gets base so the 3 GB container survives.
+            use_model = "small" if vdur and vdur <= 180 else "base"
         try:
-            en, lang, segments = transcribe(audio, use_model)
+            en, lang, segments = transcribe(audio, use_model, language=src_lang_hint)
         except Exception as exc:
             raise RuntimeError("التفريغ: " + str(exc)[:200])
+        if groq_key():
+            segments, _fixed = fix_transcript(segments)
+            en = " ".join(sg["text"] for sg in segments)
         mark("asr")
         say("ترجمة…")
         src_lang = lang if lang in ("en",) else "en"
